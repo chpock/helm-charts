@@ -4,7 +4,10 @@ SPDX-License-Identifier: APACHE-2.0
 Modified for the downstream Operator-managed Ruler mode.
 */}}
 
-{{- if include "thanos.ruler.native.enabled" . }}
+{{- define "thanos.ruler.native.workload" -}}
+{{- $alertmanagersChecksum := .alertmanagersChecksum -}}
+{{- with .context -}}
+{{- $ := . -}}
 apiVersion: {{ include "common.capabilities.statefulset.apiVersion" . }}
 kind: StatefulSet
 metadata:
@@ -42,10 +45,10 @@ spec:
     metadata:
       labels: {{- include "common.labels.standard" ( dict "customLabels" $podLabels "context" $ ) | nindent 8 }}
         app.kubernetes.io/component: ruler
-      {{- if or .Values.commonAnnotations .Values.ruler.podAnnotations (include "thanos.ruler.createConfigmap" .) (include "thanos.createObjstoreSecret" .) }}
+      {{- if or .Values.commonAnnotations .Values.ruler.podAnnotations (include "thanos.ruler.createConfigmap" .) (include "thanos.createObjstoreSecret" .) $alertmanagersChecksum }}
       annotations:
         {{- if .Values.commonAnnotations }}
-        {{- include "common.tplvalues.render" ( dict "value" .Values.commonAnnotations "context" $ ) | nindent 8 }}
+        {{- include "thanos.ruler.native.podAnnotations" (dict "value" .Values.commonAnnotations "context" $ "alertmanagersChecksum" $alertmanagersChecksum) | nindent 8 }}
         {{- end }}
         {{- if (include "thanos.createObjstoreSecret" .) }}
         checksum/objstore-configuration: {{ include "thanos.objstoreConfig" . | sha256sum }}
@@ -54,7 +57,10 @@ spec:
         checksum/ruler-configuration: {{ include "thanos.rulerConfigMap" . | sha256sum }}
         {{- end }}
         {{- if .Values.ruler.podAnnotations }}
-        {{- include "common.tplvalues.render" (dict "value" .Values.ruler.podAnnotations "context" $) | nindent 8 }}
+        {{- include "thanos.ruler.native.podAnnotations" (dict "value" .Values.ruler.podAnnotations "context" $ "alertmanagersChecksum" $alertmanagersChecksum) | nindent 8 }}
+        {{- end }}
+        {{- with $alertmanagersChecksum }}
+        checksum/alertmanagers-configuration: {{ . | quote }}
         {{- end }}
       {{- end }}
     spec:
@@ -328,4 +334,9 @@ spec:
             storage: {{ .Values.ruler.persistence.size | quote }}
         {{- include "common.storage.class" (dict "persistence" .Values.ruler.persistence "global" .Values.global) | nindent 8 }}
   {{- end }}
+{{- end -}}
+{{- end -}}
+
+{{- if and (include "thanos.ruler.native.enabled" .) (not .Values.ruler.alertmanagersConfig) }}
+{{- include "thanos.ruler.native.workload" (dict "context" .) }}
 {{- end }}

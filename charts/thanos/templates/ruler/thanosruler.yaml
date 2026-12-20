@@ -1,6 +1,9 @@
 {{- /* SPDX-License-Identifier: APACHE-2.0 */ -}}
 
-{{- if include "thanos.ruler.operator.enabled" . }}
+{{- define "thanos.ruler.operator.workload" -}}
+{{- $alertmanagersChecksum := .alertmanagersChecksum -}}
+{{- with .context -}}
+{{- $ := . -}}
 {{- include "thanos.ruler.operator.validateNativeSettings" . -}}
 {{- $ruler := .Values.ruler -}}
 {{- include "thanos.ruler.operator.validateSpecFields" $ruler.operator.spec -}}
@@ -158,6 +161,9 @@ spec:
   {{- if $managedObjstore }}
     {{- $_ := set $annotations "checksum/objstore-configuration" (include "thanos.objstoreConfig" . | sha256sum) }}
   {{- end }}
+  {{- with $alertmanagersChecksum }}
+    {{- $_ := set $annotations "checksum/alertmanagers-configuration" . }}
+  {{- end }}
   {{- /* The Operator mounts web config via subPath. Thanos reads remote write only at startup. */}}
   {{- with $extensions.web }}
     {{- $_ := set $annotations "checksum/ruler-web" (mustToJson . | sha256sum) }}
@@ -185,3 +191,8 @@ metadata:
   annotations: {{- toYaml . | nindent 4 }}
   {{- end }}
 {{- end -}}
+{{- end -}}
+
+{{- if and (include "thanos.ruler.operator.enabled" .) (not .Values.ruler.alertmanagersConfig) }}
+{{- include "thanos.ruler.operator.workload" (dict "context" .) }}
+{{- end }}

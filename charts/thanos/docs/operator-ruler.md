@@ -119,10 +119,11 @@ ruler:
 With the default `RollingUpdate` strategy, changes to `ruler.operator.spec.web`, `ruler.operator.spec.remoteWrite` or the chart-managed object storage configuration trigger a Pod rollout through checksum annotations.
 The Operator mounts the web configuration as a single file that does not receive Secret updates, and Thanos reads remote write configuration only at startup.
 Reloading rules does not apply these changes.
+Changes to the rendered `ruler.alertmanagersConfig` also trigger a rollout in both Ruler backends because Thanos reads the Alertmanager configuration at startup.
 With `OnDelete`, replace the Pods manually after the update.
 
 The chart does not hash the contents of external Secrets.
-If you change startup-only settings in an external Secret or change `ruler.alertmanagersConfig` without changing the Secret reference, restart the Ruler Pods to apply the new configuration.
+If you change startup-only settings in an external Secret, restart the Ruler Pods to apply the new configuration.
 
 ## Services, monitoring and transport
 

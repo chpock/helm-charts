@@ -1,5 +1,7 @@
 """Use THANOS_CHART for a package or run `helm dependency build charts/thanos` first. Requires Helm and yq v4."""
 
+import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -261,7 +263,92 @@ class RulerRenderContracts(unittest.TestCase):
                 self.assertEqual(after["team"], "metrics")
                 self.assertEqual(after["checksum/objstore-configuration"], before["checksum/objstore-configuration"])
 
-    def test_shared_alertmanager_secret_and_monitor_render_in_their_own_templates(self):
+    def test_alertmanager_rollout_uses_the_rendered_secret_bytes_in_both_backends(self):
+        key = "checksum/alertmanagers-configuration"
+        secret_name = f"{NAME}-alertmanagers-config"
+        secret_key = "alertmanagers_config.yml"
+        backends = {
+            "native": {"enabled": True, "config": "groups: []"},
+            "operator": operator(),
+        }
+        for mode, ruler in backends.items():
+            with self.subTest(mode=mode):
+                def snapshot(host="alerts-first", template="{{ .Values.global.alertmanagerHost }}:9093"):
+                    docs = render({"global": {"alertmanagerHost": host}, "ruler": {
+                        **ruler, "alertmanagers": [], "podAnnotations": {"team": "metrics"},
+                        "alertmanagersConfig": {"alertmanagers": [{"static_configs": [template]}]},
+                    }})
+                    data = base64.b64decode(docs["Secret", secret_name]["data"][secret_key])
+                    if mode == "operator":
+                        spec = docs[RULER]["spec"]
+                        self.assertEqual(spec["alertmanagersConfig"], {"name": secret_name, "key": secret_key})
+                        annotations = spec["podMetadata"]["annotations"]
+                    else:
+                        pod = docs["StatefulSet", NAME]["spec"]["template"]
+                        volumes = {volume["name"]: volume for volume in pod["spec"]["volumes"]}
+                        self.assertEqual(volumes["alertmanagers-config"]["secret"]["secretName"], secret_name)
+                        annotations = pod["metadata"]["annotations"]
+                    self.assertEqual(annotations["team"], "metrics")
+                    return data, annotations
+
+                before, before_annotations = snapshot()
+                self.assertEqual((before, before_annotations), snapshot())
+                after, after_annotations = snapshot("alerts-second")
+                self.assertIn(b"alerts-first:9093", before)
+                self.assertIn(b"alerts-second:9093", after)
+                self.assertNotEqual(before_annotations, after_annotations)
+                for data, annotations in ((before, before_annotations), (after, after_annotations)):
+                    self.assertEqual(annotations[key], hashlib.sha256(data).hexdigest())
+
+                # The same expression evaluated separately can produce different bytes.
+                data, annotations = snapshot(template='alerts-{{ randAlphaNum 24 | lower }}:9093')
+                self.assertEqual(annotations[key], hashlib.sha256(data).hexdigest())
+
+                urls_only = render({"ruler": {**ruler, "alertmanagers": ["http://alerts:9093"]}})
+                if mode == "operator":
+                    annotations = urls_only[RULER]["spec"].get("podMetadata", {}).get("annotations", {})
+                else:
+                    annotations = urls_only["StatefulSet", NAME]["spec"]["template"]["metadata"].get("annotations", {})
+                self.assertNotIn(key, annotations)
+                self.assertNotIn(("Secret", secret_name), urls_only)
+
+    def test_alertmanager_rollout_keeps_context_and_strategy_without_exposing_secret(self):
+        key = "checksum/alertmanagers-configuration"
+        backends = {
+            "statefulset.yaml": (("StatefulSet", NAME), {"enabled": True, "config": "groups: []"}),
+            "thanosruler.yaml": (RULER, operator()),
+        }
+        for filename, (workload, ruler) in backends.items():
+            with self.subTest(workload=workload[0]):
+                values = {"ruler": {
+                    **ruler, "alertmanagers": [], "updateStrategy": {"type": "OnDelete", "rollingUpdate": None},
+                    "podAnnotations": {key: "manual", "example.org/template": "{{ .Template.Name }}"},
+                    "alertmanagersConfig": {"alertmanagers": [{
+                        "static_configs": ['alerts-{{ base .Template.Name | trimSuffix ".yaml" }}:9093'],
+                    }]},
+                }}
+                result = helm(values, "--show-only", "templates/ruler/secret.yaml")
+                docs = parse(result)
+                secret = ("Secret", f"{NAME}-alertmanagers-config")
+                self.assertEqual(set(docs), {workload, secret})
+                payload = base64.b64decode(docs[secret]["data"]["alertmanagers_config.yml"])
+                self.assertIn(b"alerts-secret:9093", payload)
+                spec = docs[workload]["spec"]
+                self.assertEqual(spec["updateStrategy"]["type"], "OnDelete")
+                self.assertIsNone(spec["updateStrategy"].get("rollingUpdate"))
+                pod_meta = spec["podMetadata"] if workload == RULER else spec["template"]["metadata"]
+                self.assertEqual(pod_meta["annotations"]["example.org/template"], f"thanos/templates/ruler/{filename}")
+                self.assertEqual(pod_meta["annotations"][key], hashlib.sha256(payload).hexdigest())
+                self.assertEqual(result.stdout.count(f"{key}:"), 1)
+
+                path = f"templates/ruler/{filename}"
+                result = helm(values, "--show-only", path)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("kind: Secret", result.stdout)
+                urls_only = {"ruler": {**ruler, "alertmanagers": ["http://alerts:9093"]}}
+                self.assertEqual(set(render(urls_only, "--show-only", path)), {workload})
+
+    def test_alertmanager_secret_and_monitor_keep_their_template_context(self):
         config = {"alertmanagers": [{"static_configs": ["alerts:9093"]}]}
         docs = render({
             "ruler": operator(alertmanagers=[], alertmanagersConfig=config),

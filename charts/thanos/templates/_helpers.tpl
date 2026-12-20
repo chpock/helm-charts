@@ -80,6 +80,23 @@ Return the proper Thanos compactor fullname
 {{- if and .Values.ruler.enabled (not (include "thanos.ruler.operator.enabled" .)) -}}true{{- end -}}
 {{- end -}}
 
+{{/* The chart owns the Alertmanager checksum only when it renders the configuration Secret. */}}
+{{- define "thanos.ruler.native.podAnnotations" -}}
+{{- $rendered := include "common.tplvalues.render" (dict "value" .value "context" .context) -}}
+{{- if .alertmanagersChecksum -}}
+  {{- $annotations := fromYaml $rendered -}}
+  {{- if hasKey $annotations "checksum/alertmanagers-configuration" -}}
+    {{- with omit $annotations "checksum/alertmanagers-configuration" -}}
+      {{- toYaml . -}}
+    {{- end -}}
+  {{- else -}}
+    {{- $rendered -}}
+  {{- end -}}
+{{- else -}}
+  {{- $rendered -}}
+{{- end -}}
+{{- end -}}
+
 {{/* Leave room within a 63-character volume name for thanos-ruler-, -rulefiles- and the index. */}}
 {{- define "thanos.ruler.operator.fullname" -}}
 {{- $name := include "thanos.ruler.fullname" . -}}

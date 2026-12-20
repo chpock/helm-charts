@@ -31,6 +31,17 @@ Install Prometheus Operator and the required CRDs first.
 Changes to Operator web or remote write settings roll the Ruler Pods by default. With `OnDelete`, replace the Pods manually.
 See [Operator-managed Ruler](docs/operator-ruler.md) for a working values example, settings supported by each backend, and what to check before switching an existing Ruler.
 
+## Updating Ruler Alertmanager settings
+
+In either Ruler backend, changes to the rendered `ruler.alertmanagersConfig` trigger a Pod rollout under `RollingUpdate`.
+The first upgrade with this checksum also rolls Pods that use the chart-managed configuration.
+With `OnDelete`, replace the Pods manually.
+
+When `ruler.alertmanagersConfig` is set, `helm template --show-only templates/ruler/secret.yaml` selects both the Alertmanager Secret and the Ruler workload.
+`--output-dir` writes them to the same file. The standalone StatefulSet or ThanosRuler template path does not emit a manifest in this mode.
+To inspect just the workload, select it by Kubernetes kind and name from the full render without logging the Secret.
+Using the `ruler.alertmanagers` URL list does not change template paths.
+
 ## Upgrading and identifying the base
 
 Read the [downstream changelog](CHANGELOG.md), rebuild dependencies after changing the source version, and render the chart with the values, release name, and namespace used by your deployment. To upgrade the release above using your own values file:

@@ -8,7 +8,10 @@
   The chart sets the Operator's HTTP port name to `http` to match the file-based backend.
   Changes to web and remote write settings trigger a Pod rollout under `RollingUpdate`.
   The chart rejects nonempty remote write settings for Thanos versions below `0.24.0`.
-- The default file-based backend is unchanged. See [Operator-managed Ruler](docs/operator-ruler.md) for supported settings and migration limits.
+- The file-based backend remains the default. See [Operator-managed Ruler](docs/operator-ruler.md) for supported settings and migration limits.
+- Roll both Ruler backends under `RollingUpdate` when the chart-managed `ruler.alertmanagersConfig` changes, so the Pods use the updated destinations.
+  The first upgrade adds the checksum and rolls Pods that use this setting. With `OnDelete`, replace the Pods manually.
+  In this configuration mode, Helm renders the Secret and Ruler workload from `templates/ruler/secret.yaml`; update any file-specific render commands.
 
 ## 18.0.0
 
