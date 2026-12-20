@@ -1,9 +1,11 @@
 {{- /*
 Copyright Broadcom, Inc. All Rights Reserved.
 SPDX-License-Identifier: APACHE-2.0
+Modified for the downstream Operator-managed Ruler mode.
 */}}
 
 {{- if and .Values.ruler.enabled .Values.ruler.networkPolicy.enabled }}
+{{- $operator := include "thanos.ruler.operator.enabled" . }}
 kind: NetworkPolicy
 apiVersion: {{ include "common.capabilities.networkPolicy.apiVersion" . }}
 metadata:
@@ -16,9 +18,9 @@ metadata:
   {{- end }}
 spec:
   {{- $podLabels := include "common.tplvalues.merge" ( dict "values" ( list .Values.ruler.podLabels .Values.commonLabels ) "context" . ) }}
+  {{- $selector := include "thanos.ruler.selector" . }}
   podSelector:
-    matchLabels: {{- include "common.labels.matchLabels" ( dict "customLabels" $podLabels "context" $ ) | nindent 6 }}
-      app.kubernetes.io/component: ruler
+    matchLabels: {{- $selector | nindent 6 }}
   policyTypes:
     - Ingress
     - Egress
@@ -39,8 +41,7 @@ spec:
         - port: {{ .Values.ruler.containerPorts.grpc }}
       to:
         - podSelector:
-            matchLabels: {{- include "common.labels.matchLabels" ( dict "customLabels" $podLabels "context" $ ) | nindent 14 }}
-              app.kubernetes.io/component: ruler
+            matchLabels: {{- $selector | nindent 14 }}
     {{- if .Values.minio.enabled }}
     # Communicate with minio
     - ports:
@@ -89,6 +90,10 @@ spec:
       from:
         - podSelector:
             matchLabels: {{- include "common.labels.matchLabels" ( dict "customLabels" .Values.commonLabels "context" $ ) | nindent 14 }}
+        {{- if $operator }}
+        - podSelector:
+            matchLabels: {{- $selector | nindent 14 }}
+        {{- end }}
         - podSelector:
             matchLabels:
               {{ template "thanos.ruler.fullname" . }}-client: "true"

@@ -1,0 +1,28 @@
+fullnameOverride: metrics-backend
+existingObjstoreSecret: example-objstore
+ruler:
+  enabled: true
+  alertmanagers:
+    - http://alerts:9093
+  operator:
+    enabled: true
+    spec:
+      ruleSelector:
+        matchLabels:
+          rule.owner: ruler
+  httpRoute:
+    enabled: true
+    hostnames: [rules.example.com]
+metrics:
+  enabled: true
+  serviceMonitor:
+    enabled: true
+  prometheusRule:
+    enabled: true
+    additionalLabels:
+      rule.owner: ruler
+    groups:
+      - name: example
+        rules:
+          - record: example:ruler_eval
+            expr: vector(1)

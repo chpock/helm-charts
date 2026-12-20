@@ -1,15 +1,21 @@
 {{- /*
 Copyright Broadcom, Inc. All Rights Reserved.
 SPDX-License-Identifier: APACHE-2.0
+Modified for the downstream Operator-managed Ruler mode.
 */}}
 
 {{- if and (.Values.ruler.enabled) (.Values.ruler.service.additionalHeadless) -}}
+{{- $operator := include "thanos.ruler.operator.enabled" . -}}
 apiVersion: v1
 kind: Service
 metadata:
   name: {{ include "thanos.ruler.fullname" . }}-headless
   namespace: {{ include "common.names.namespace" . }}
-  labels: {{- include "common.labels.standard" ( dict "customLabels" .Values.commonLabels "context" $ ) | nindent 4 }}
+  {{- $labels := .Values.commonLabels }}
+  {{- if $operator }}
+    {{- $labels = omit (default dict $labels) "chpock.github.io/ruler-monitor" }}
+  {{- end }}
+  labels: {{- include "common.labels.standard" ( dict "customLabels" $labels "context" $ ) | nindent 4 }}
     app.kubernetes.io/component: ruler
   {{- if or .Values.ruler.service.headless.annotations .Values.commonAnnotations }}
   {{- $annotations := include "common.tplvalues.merge" ( dict "values" ( list .Values.ruler.service.headless.annotations .Values.commonAnnotations ) "context" . ) }}
@@ -27,7 +33,5 @@ spec:
       targetPort: grpc
       protocol: TCP
       name: grpc
-  {{- $podLabels := include "common.tplvalues.merge" ( dict "values" ( list .Values.ruler.podLabels .Values.commonLabels ) "context" . ) }}
-  selector: {{- include "common.labels.matchLabels" ( dict "customLabels" $podLabels "context" $ ) | nindent 4 }}
-    app.kubernetes.io/component: ruler
+  selector: {{- include "thanos.ruler.selector" . | nindent 4 }}
 {{- end }}

@@ -1,0 +1,567 @@
+"""Use THANOS_CHART for a package or run `helm dependency build charts/thanos` first. Requires Helm and yq v4."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+CHART = os.environ.get("THANOS_CHART", "charts/thanos")
+NAME = "preview-thanos-ruler"
+RULER = ("ThanosRuler", NAME)
+
+
+def helm(values, *args):
+    values = {"existingObjstoreSecret": "storage", **values}
+    return subprocess.run(
+        ["helm", "template", "preview", CHART, "--namespace", "monitoring", *args, "-f", "-"],
+        cwd=ROOT, input=json.dumps(values), text=True, capture_output=True,
+    )
+
+
+def parse(result):
+    if result.returncode:
+        raise AssertionError(result.stderr)
+    parsed = subprocess.check_output(
+        ["yq", "-o=json", "-I=0", "select(. != null)", "-"], input=result.stdout, text=True,
+    )
+    resources = {}
+    for line in parsed.splitlines():
+        doc = json.loads(line)
+        key = doc["kind"], doc["metadata"]["name"]
+        if key in resources:
+            raise AssertionError(f"Duplicate rendered resource: {key}")
+        resources[key] = doc
+    return resources
+
+
+def operator(spec=None, **ruler):
+    return {"enabled": True, "operator": {"enabled": True, "spec": spec},
+            "alertmanagers": ["http://alerts:9093"], **ruler}
+
+
+def render(values, *args):
+    return parse(helm(values, *args))
+
+
+class RulerRenderContracts(unittest.TestCase):
+    def test_backend_matrix(self):
+        for backend in (False, True):
+            with self.subTest(enabled=False, backend=backend):
+                docs = render({"existingObjstoreSecret": "", "ruler": {"operator": {"enabled": backend}}})
+                self.assertNotIn(RULER, docs)
+                self.assertNotIn(("StatefulSet", NAME), docs)
+        legacy = render({"ruler": {
+            "enabled": True, "config": "groups: []", "alertmanagers": ["http://alerts:9093"],
+        }})
+        self.assertNotIn(RULER, legacy)
+        pod = legacy["StatefulSet", NAME]["spec"]["template"]["spec"]
+        self.assertIn("--rule-file=/conf/rules/*.yml", pod["containers"][0]["args"])
+        self.assertEqual(next(v["secret"]["secretName"] for v in pod["volumes"] if v["name"] == "objstore-config"),
+                         "storage")
+        self.assertEqual(legacy["ConfigMap", NAME]["data"]["ruler.yml"], "groups: []")
+        managed = render({"ruler": operator()})
+        self.assertNotIn(("StatefulSet", NAME), managed)
+        self.assertNotIn(("ConfigMap", NAME), managed)
+        self.assertEqual(managed[RULER]["apiVersion"], "monitoring.coreos.com/v1")
+        self.assertEqual(managed[RULER]["spec"]["objectStorageConfig"], {"name": "storage", "key": "objstore.yml"})
+        for kind in ("Service", "ServiceAccount", "PodDisruptionBudget", "NetworkPolicy"):
+            self.assertIn((kind, NAME), managed)
+
+    def test_both_ruler_backends_require_chart_object_storage(self):
+        cases = {
+            "native": {"enabled": True, "config": "groups: []", "alertmanagers": ["http://alerts:9093"]},
+            "operator": operator(),
+        }
+        for mode, ruler in cases.items():
+            with self.subTest(mode=mode):
+                result = helm({"ruler": ruler, "existingObjstoreSecret": ""})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("thanos: objstore configuration", result.stderr)
+
+    def test_both_backends_require_exactly_one_shared_alertmanager_source(self):
+        config = {"alertmanagers": [{"static_configs": ["alerts:9093"]}]}
+        backends = {
+            "native": {"enabled": True, "config": "groups: []"},
+            "operator": operator(),
+        }
+        for mode, ruler in backends.items():
+            for both_set in (False, True):
+                with self.subTest(mode=mode, both_set=both_set):
+                    result = helm({"ruler": {
+                        **ruler, "alertmanagers": ["http://alerts:9093"] if both_set else [],
+                        "alertmanagersConfig": config if both_set else {},
+                    }})
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("thanos: ruler alertmanagers", result.stderr)
+                    message = "Only one of the following" if both_set else "must provide either"
+                    self.assertIn(message, result.stderr)
+
+    def test_legacy_explicit_query_url_without_query_service(self):
+        docs = render({
+            "query": {"enabled": False, "service": None}, "queryFrontend": {"enabled": False},
+            "ruler": {
+                "enabled": True, "config": "groups: []", "queryURL": "https://query.example.com",
+                "queries": ["https://query.example.com"], "alertmanagers": ["http://alerts:9093"],
+            },
+        })
+        pod = docs["StatefulSet", NAME]["spec"]["template"]["spec"]
+        self.assertIn("--alert.query-url=https://query.example.com", pod["containers"][0]["args"])
+
+    def test_shared_values_and_defaults(self):
+        docs = render({"ruler": operator()})
+        spec = docs[RULER]["spec"]
+        self.assertEqual(spec["version"], "0.39.2")
+        self.assertEqual(spec["replicas"], 1)
+        self.assertEqual(spec["evaluationInterval"], "1m")
+        self.assertIn("memory", spec["resources"]["requests"])
+        self.assertEqual(spec["storage"]["volumeClaimTemplate"]["spec"]["resources"]["requests"]["storage"], "8Gi")
+        self.assertEqual(spec["serviceAccountName"], NAME)
+        self.assertEqual(spec["queryEndpoints"], ["dnssrv+_http._tcp.preview-thanos-query.monitoring.svc.cluster.local"])
+        custom = {"requests": {"cpu": "60m", "memory": "250Mi"}}
+        docs = render({"ruler": operator(
+            replicaCount=0, evalInterval="40s", resources=custom, logLevel="debug", logFormat="json",
+            clusterName="example", queries=["http://external-query:9090"], dnsDiscovery={"enabled": False},
+            queryURL="https://query.example.com", alertmanagers=["http://alerts:9093"],
+            persistence={"enabled": False}, podAnnotations={"team.example.com/name": "metrics"},
+            serviceAccount={"create": False, "name": "external"}, nodeSelector={"pool": "metrics"},
+        )})
+        spec = docs[RULER]["spec"]
+        for key, expected in {
+            "replicas": 0, "evaluationInterval": "40s", "resources": custom,
+            "logLevel": "debug", "logFormat": "json", "labels": {"ruler_cluster": "example"},
+            "queryEndpoints": ["http://external-query:9090"], "alertQueryUrl": "https://query.example.com",
+            "alertmanagersUrl": ["http://alerts:9093"], "storage": {"emptyDir": {}},
+            "nodeSelector": {"pool": "metrics"}, "serviceAccountName": "external",
+        }.items():
+            self.assertEqual(spec[key], expected, key)
+        self.assertEqual(spec["podMetadata"]["annotations"]["team.example.com/name"], "metrics")
+        self.assertNotIn(("ServiceAccount", NAME), docs)
+
+    def test_storage_affinity_and_container_preferences(self):
+        docs = render({"global": {"defaultStorageClass": "gp"}, "ruler": operator(
+            persistence={"size": "2Gi", "annotations": {"keep": "true"}},
+            podAntiAffinityPreset="hard", extraEnvVars=[{"name": "EXAMPLE", "value": "$(POD_NAME)"}],
+            extraEnvVarsSecret="environment", lifecycleHooks={"preStop": {"exec": {"command": ["true"]}}},
+            startupProbe={"enabled": True}, readinessProbe={"enabled": False},
+        )})
+        spec = docs[RULER]["spec"]
+        pvc = spec["storage"]["volumeClaimTemplate"]
+        self.assertEqual(pvc["metadata"]["annotations"], {"keep": "true"})
+        self.assertEqual(pvc["spec"]["storageClassName"], "gp")
+        self.assertEqual(pvc["spec"]["resources"]["requests"], {"storage": "2Gi"})
+        anti = spec["affinity"]["podAntiAffinity"]["requiredDuringSchedulingIgnoredDuringExecution"][0]
+        self.assertEqual(anti["labelSelector"]["matchLabels"]["thanos-ruler"], NAME)
+        container = next(c for c in spec["containers"] if c["name"] == "thanos-ruler")
+        pod_name, dependent = container["env"]
+        self.assertEqual(pod_name, {"name": "POD_NAME", "valueFrom": {"fieldRef": {"fieldPath": "metadata.name"}}})
+        self.assertEqual(dependent, {"name": "EXAMPLE", "value": "$(POD_NAME)"})
+        self.assertEqual(container["envFrom"], [{"secretRef": {"name": "environment"}}])
+        self.assertEqual(container["securityContext"]["runAsUser"], 1001)
+        self.assertIn("preStop", container["lifecycle"])
+        self.assertNotIn("readinessProbe", container)
+        self.assertEqual(container["startupProbe"]["httpGet"]["path"], "/-/ready")
+        self.assertNotIn("args", container)
+
+    def test_operator_spec_rejects_shared_and_unknown_fields(self):
+        for field, value in {
+            "replicas": 0,
+            "resources": {},
+            "podMetadata": None,
+            "storage": {"emptyDir": {}},
+            "image": "other.example/ruler:v0.39.2",
+            "alertmanagersUrl": ["http://other-alerts:9093"],
+            "alertmanagersConfig": {"name": "other-alerts", "key": "alertmanagers.yml"},
+            "objectStorageConfig": {"name": "storage", "key": "objstore.yml"},
+            "objectStorageConfigFile": "/mounted/objstore.yml",
+            "alertQueryUrl": "https://example.com",
+            "queryEndpoints": [],
+            "portName": "web",
+            "notAThanosRulerField": None,
+        }.items():
+            with self.subTest(field=field):
+                result = helm({"ruler": operator({field: value})})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"ruler.operator.spec.{field} is not supported", result.stderr)
+
+    def test_operator_spec_adds_only_literal_operator_settings(self):
+        settings = {
+            "ruleSelector": {}, "ruleNamespaceSelector": {},
+            "remoteWrite": [{"url": "https://write.example.com/api/v1/receive",
+                             "headers": {"X-Example": "{{ .Release.Name }}"}}],
+            "version": "0.39.3", "serviceName": "rules-governing",
+            "externalPrefix": "https://rules.example.com/rules/",
+        }
+        spec = render({"ruler": operator(settings, replicaCount=0)})[RULER]["spec"]
+        self.assertEqual(spec["replicas"], 0)
+        for key, expected in settings.items():
+            self.assertEqual(spec[key], expected, key)
+        for values in (None, {}, {"ruleSelector": None, "ruleNamespaceSelector": None}):
+            with self.subTest(values=values):
+                ruler = operator(values)
+                if values is None:
+                    del ruler["operator"]["spec"]
+                spec = render({"ruler": ruler})[RULER]["spec"]
+                self.assertNotIn("ruleSelector", spec)
+                self.assertNotIn("ruleNamespaceSelector", spec)
+        spec = render({"ruler": operator({"remoteWrite": []})})[RULER]["spec"]
+        self.assertEqual(spec["remoteWrite"], [])
+        self.assertIn("must be a mapping", helm({"ruler": operator("replicas: 1")}).stderr)
+
+    def test_remote_write_requires_a_supported_version_only_when_active(self):
+        target = [{"url": "https://write.example.org/api/v1/receive"}]
+        for version in ("0.23.0", "0.24.0-rc.1"):
+            with self.subTest(version=version):
+                result = helm({"ruler": operator({"version": version, "remoteWrite": target})})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("ruler.operator.spec.remoteWrite requires Thanos >= 0.24.0", result.stderr)
+        for version, destinations in (("0.23.0", []), ("0.24.0", target)):
+            settings = {"version": version, "remoteWrite": destinations}
+            self.assertEqual(render({"ruler": operator(settings)})[RULER]["spec"]["remoteWrite"], destinations)
+
+    def test_operator_owns_pod_version_but_not_other_labels_or_annotations(self):
+        version = "app.kubernetes.io/version"
+        for common in (False, True):
+            with self.subTest(common=common):
+                labels = {version: "v0.39.2", "team": "metrics"}
+                values = {"ruler": operator(podAnnotations={version: "note"})}
+                if common:
+                    values["commonLabels"] = labels
+                else:
+                    values["ruler"]["podLabels"] = labels
+                cr = render(values)[RULER]
+                pod = cr["spec"]["podMetadata"]
+                self.assertEqual(pod["labels"], {"team": "metrics"})
+                self.assertEqual(pod["annotations"][version], "note")
+                if common:
+                    self.assertEqual(cr["metadata"]["labels"][version], "v0.39.2")
+
+    def test_operator_rolls_pods_on_web_policy_and_remote_write_changes(self):
+        def annotations(minimum="TLS12", receiver="first", selector=None):
+            settings = {
+                "web": {"tlsConfig": {"minVersion": minimum,
+                                      "cert": {"secret": {"name": "cert", "key": "tls.crt"}},
+                                      "keySecret": {"name": "cert", "key": "tls.key"}}},
+                "remoteWrite": [{"url": f"https://{receiver}.example.org/api/v1/receive"}],
+                "ruleSelector": selector,
+            }
+            values = {"ruler": operator(settings, podAnnotations={"team": "metrics"}),
+                      "existingObjstoreSecret": "", "objstoreConfig": "type: S3\nconfig:\n  bucket: data\n"}
+            return render(values)[RULER]["spec"]["podMetadata"]["annotations"]
+
+        before = annotations()
+        self.assertEqual(before, annotations())
+        self.assertEqual(before, annotations(selector={}))
+        for change in ({"minimum": "TLS13"}, {"receiver": "second"}):
+            with self.subTest(change=change):
+                after = annotations(**change)
+                self.assertNotEqual(before, after)
+                self.assertEqual(after["team"], "metrics")
+                self.assertEqual(after["checksum/objstore-configuration"], before["checksum/objstore-configuration"])
+
+    def test_shared_alertmanager_secret_and_monitor_render_in_their_own_templates(self):
+        config = {"alertmanagers": [{"static_configs": ["alerts:9093"]}]}
+        docs = render({
+            "ruler": operator(alertmanagers=[], alertmanagersConfig=config),
+            "commonAnnotations": {"example.org/template": "{{ .Template.Name }}"},
+            "metrics": {"enabled": True, "serviceMonitor": {"enabled": True}},
+        })
+        ref = docs[RULER]["spec"]["alertmanagersConfig"]
+        secret = docs["Secret", ref["name"]]
+        self.assertIn(ref["key"], secret["data"])
+        for kind, resource, path in (("Secret", secret, "secret.yaml"),
+                                    ("ServiceMonitor", docs["ServiceMonitor", NAME], "servicemonitor.yaml")):
+            with self.subTest(kind=kind):
+                self.assertEqual(resource["metadata"]["annotations"]["example.org/template"],
+                                 f"thanos/templates/ruler/{path}")
+
+    def test_query_config_does_not_override_shared_endpoints(self):
+        no_discovery = {"enabled": False}
+        result = helm({"ruler": operator(dnsDiscovery=no_discovery)})
+        self.assertIn("ruler.queries or ruler.operator.spec.queryConfig", result.stderr)
+        config = {"name": "query-client", "key": "query.yml"}
+        spec = render({"ruler": operator({"queryConfig": config}, dnsDiscovery=no_discovery)})[RULER]["spec"]
+        self.assertEqual(spec["queryConfig"], config)
+        self.assertNotIn("queryEndpoints", spec)
+        for shared in ({}, {"dnsDiscovery": no_discovery, "queries": ["https://query:9090"]}):
+            result = helm({"ruler": operator({"queryConfig": config}, **shared)})
+            self.assertIn("cannot be combined", result.stderr)
+        result = helm({"ruler": operator({"queryConfig": {"name": "missing-key"}}, dnsDiscovery=no_discovery)})
+        self.assertIn("ruler.operator.spec.queryConfig requires a Secret name and key", result.stderr)
+
+    def test_shared_workload_metadata_and_default_update_partition(self):
+        docs = render({"commonLabels": {"team": "platform"}, "ruler": operator(
+            statefulsetLabels={"workload": "rules"}, statefulsetAnnotations={"example.org/owner": "{{ .Release.Name }}"},
+            updateStrategy={"type": "RollingUpdate", "rollingUpdate": {"partition": 0, "maxUnavailable": 1}},
+        )})
+        self.assertEqual(docs[RULER]["metadata"]["labels"], {"team": "platform", "workload": "rules"})
+        self.assertEqual(docs[RULER]["metadata"]["annotations"], {"example.org/owner": "preview"})
+        self.assertEqual(docs[RULER]["spec"]["updateStrategy"], {
+            "type": "RollingUpdate", "rollingUpdate": {"maxUnavailable": 1},
+        })
+
+    def test_operator_on_delete_does_not_require_rolling_update_settings(self):
+        docs = render({"ruler": operator(updateStrategy={"type": "OnDelete", "rollingUpdate": None})})
+        self.assertEqual(docs[RULER]["spec"]["updateStrategy"], {"type": "OnDelete"})
+
+    def test_only_effective_chart_managed_object_store_is_hashed(self):
+        key = "checksum/objstore-configuration"
+        cfg = "type: S3\nconfig:\n  bucket: first\n"
+        values = {"ruler": operator(podAnnotations={"keep": "yes"}),
+                  "existingObjstoreSecret": "", "objstoreConfig": cfg}
+        docs = render(values)
+        spec = docs[RULER]["spec"]
+        ref = spec["objectStorageConfig"]
+        first = spec["podMetadata"]["annotations"][key]
+        self.assertIn(ref["key"], docs["Secret", ref["name"]]["data"])
+        self.assertEqual(spec["podMetadata"]["annotations"]["keep"], "yes")
+        changed = render({**values, "objstoreConfig": cfg.replace("first", "second")})[RULER]["spec"]
+        self.assertNotEqual(changed["podMetadata"]["annotations"][key], first)
+        spec = render({**values, "existingObjstoreSecret": "external", "existingObjstoreSecretItems": [
+            {"path": "objstore.yml", "key": "custom"},
+        ]})[RULER]["spec"]
+        self.assertEqual(spec["objectStorageConfig"], {"name": "external", "key": "custom"})
+        self.assertNotIn(key, spec["podMetadata"]["annotations"])
+
+    def test_operator_query_endpoints_must_match_crd_types(self):
+        for endpoints in ("http://query:9090", [9090]):
+            with self.subTest(endpoints=endpoints):
+                result = helm({"ruler": operator(queries=endpoints)})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("ruler.queries", result.stderr)
+
+    def test_shared_lifecycle_http_hooks_keep_named_ports(self):
+        hooks = {
+            "preStop": {"httpGet": {"port": "http", "path": "/drain"}},
+            "postStart": {"httpGet": {"port": "http", "path": "/start"}},
+        }
+        spec = render({"ruler": operator(lifecycleHooks=hooks)})[RULER]["spec"]
+        main = next(c for c in spec["containers"] if c["name"] == "thanos-ruler")
+        self.assertEqual(main["lifecycle"], hooks)
+
+    def test_release_service_targets_only_its_operator_pods(self):
+        for fullname in ("metrics-a", "metrics-b"):
+            with self.subTest(fullname=fullname):
+                docs = render({"fullnameOverride": fullname, "ruler": operator(
+                    service={"ports": {"http": 9080, "grpc": 9081}, "additionalHeadless": True},
+                    httpRoute={"enabled": True}, ingress={"enabled": True},
+                ), "commonLabels": {"chpock.github.io/ruler-monitor": "not-this-release"},
+                    "metrics": {"enabled": True, "serviceMonitor": {
+                        "enabled": True, "selector": {"chpock.github.io/ruler-monitor": "not-this-release"},
+                    }}})
+                name = fullname + "-ruler"
+                service = docs["Service", name]
+                headless = docs["Service", name + "-headless"]
+                self.assertEqual(service["spec"]["selector"]["thanos-ruler"], name)
+                self.assertEqual(headless["spec"]["selector"], service["spec"]["selector"])
+                backend = docs["HTTPRoute", name]["spec"]["rules"][0]["backendRefs"][0]
+                self.assertEqual((backend["name"], backend["port"]), (name, 9080))
+                ingress = docs["Ingress", name]["spec"]["rules"][0]["http"]["paths"][0]["backend"]["service"]
+                self.assertEqual(ingress["name"], name)
+                monitor = docs["ServiceMonitor", name]["spec"]
+                self.assertEqual(monitor["namespaceSelector"], {"matchNames": [service["metadata"]["namespace"]]})
+                self.assertEqual(monitor["endpoints"][0]["port"], "http")
+                self.assertTrue(all(service["metadata"]["labels"].get(k) == v for k, v in
+                                    monitor["selector"]["matchLabels"].items()))
+                self.assertFalse(all(headless["metadata"]["labels"].get(k) == v for k, v in
+                                     monitor["selector"]["matchLabels"].items()))
+                self.assertEqual(docs["PodDisruptionBudget", name]["spec"]["selector"]["matchLabels"]["thanos-ruler"], name)
+
+    def test_both_services_target_the_same_named_ports_in_both_modes(self):
+        native = {"enabled": True, "config": "groups: []", "alertmanagers": ["http://alerts:9093"]}
+        service = {"ports": {"http": 9080, "grpc": 9081}, "additionalHeadless": True}
+        for mode, ruler in (("native", native), ("operator", operator())):
+            with self.subTest(mode=mode):
+                docs = render({"ruler": {**ruler, "service": service}})
+                if mode == "operator":
+                    self.assertEqual(docs[RULER]["spec"]["portName"], "http")
+                else:
+                    pod = docs["StatefulSet", NAME]["spec"]["template"]["spec"]
+                    self.assertEqual({p["name"] for p in pod["containers"][0]["ports"]}, {"http", "grpc"})
+                for name in (NAME, NAME + "-headless"):
+                    ports = docs["Service", name]["spec"]["ports"]
+                    self.assertEqual([(p["name"], p["port"], p["targetPort"]) for p in ports],
+                                     [("http", 9080, "http"), ("grpc", 9081, "grpc")])
+
+    def test_operator_service_validates_the_selector_it_renders(self):
+        service = {"labelSelectorsOverride": {"thanos-ruler": (
+            '{{ if hasSuffix "/thanosruler.yaml" .Template.Name }}preview-thanos-ruler'
+            '{{ else }}another-release{{ end }}'
+        )}}
+        result = helm({"ruler": operator(service=service)})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("ruler.service.labelSelectorsOverride", result.stderr)
+        service["labelSelectorsOverride"]["thanos-ruler"] = (
+            '{{ if hasSuffix "/service.yaml" .Template.Name }}preview-thanos-ruler'
+            '{{ else }}another-release{{ end }}'
+        )
+        self.assertEqual(render({"ruler": operator(service=service)})["Service", NAME]["spec"]["selector"],
+                         {"thanos-ruler": NAME})
+
+    def test_operator_client_service_override_does_not_narrow_headless_discovery(self):
+        pod_name = "statefulset.kubernetes.io/pod-name"
+        override = {"thanos-ruler": NAME, pod_name: f"thanos-ruler-{NAME}-0"}
+        docs = render({"ruler": operator(service={"additionalHeadless": True, "labelSelectorsOverride": override})})
+        main = docs["Service", NAME]["spec"]["selector"]
+        headless = docs["Service", NAME + "-headless"]["spec"]["selector"]
+        self.assertEqual(main, override)
+        self.assertEqual(headless["thanos-ruler"], NAME)
+        self.assertNotIn(pod_name, headless)
+
+    def test_query_discovers_operator_ruler_service_in_release_namespace(self):
+        for additional_headless in (False, True):
+            with self.subTest(additional_headless=additional_headless):
+                docs = render({"ruler": operator(service={"additionalHeadless": additional_headless})})
+                service_name = NAME + ("-headless" if additional_headless else "")
+                namespace = docs["Service", service_name]["metadata"]["namespace"]
+                query = docs["Deployment", "preview-thanos-query"]["spec"]["template"]["spec"]["containers"][0]
+                self.assertEqual([a for a in query["args"] if a.startswith("--endpoint=") and "ruler" in a],
+                                 [f"--endpoint=dnssrv+_grpc._tcp.{service_name}.{namespace}.svc.cluster.local"])
+
+    def test_long_ruler_names_leave_room_for_operator_rule_volumes(self):
+        names = []
+        for suffix in ("a", "b"):
+            fullname = "metrics-" + "x" * 52 + suffix
+            docs = render({"fullnameOverride": fullname, "queryFrontend": {"enabled": False}, "ruler": operator()})
+            name = next(name for kind, name in docs if kind == "ThanosRuler")
+            names.append(name)
+            self.assertLessEqual(len(f"thanos-ruler-{name}-rulefiles-0"), 63)
+            service = (fullname + "-ruler")[:63].rstrip("-")
+            self.assertEqual(docs["Service", service]["spec"]["selector"]["thanos-ruler"], name)
+        self.assertNotEqual(*names)
+
+    def test_restrictive_network_policies_select_operator_ruler_and_query(self):
+        policy = {"allowExternalEgress": False, "allowExternal": False}
+        docs = render({"query": {"networkPolicy": policy}, "ruler": operator(networkPolicy=policy)})
+        query = docs["NetworkPolicy", "preview-thanos-query"]["spec"]
+        ruler = docs["NetworkPolicy", NAME]["spec"]
+        self.assertEqual(ruler["podSelector"]["matchLabels"]["thanos-ruler"], NAME)
+        for rules, side, label, value, port in [
+            (query["ingress"], "from", "thanos-ruler", NAME, 9090),
+            (ruler["egress"], "to", "app.kubernetes.io/component", "query", 9090),
+            (ruler["ingress"], "from", "thanos-ruler", NAME, 10901),
+        ]:
+            self.assertTrue(any(
+                port in [p["port"] for p in rule.get("ports", [])]
+                and any(peer.get("podSelector", {}).get("matchLabels", {}).get(label) == value
+                        for peer in rule.get(side, [])) for rule in rules
+            ), (side, label, port))
+
+    def test_incompatible_native_inputs_fail_with_value_path(self):
+        for path, values in [
+            ("ruler.config", {"config": "groups: []"}),
+            ("ruler.autoscaling.enabled", {"autoscaling": {"enabled": True}}),
+            ("ruler.containerPorts.http", {"containerPorts": {"http": 3000}}),
+            ("ruler.persistence.existingClaim", {"persistence": {"existingClaim": "old-data"}}),
+            ("ruler.ruleFile", {"ruleFile": "/native/*.yml"}),
+            ("ruler.args", {"args": ["rule"]}),
+        ]:
+            with self.subTest(path=path):
+                result = helm({"ruler": operator(**values)})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(path, result.stderr)
+        self.assertIn("listenLocal", helm({"ruler": operator({"listenLocal": True})}).stderr)
+
+    def test_operator_init_containers_and_sidecars_do_not_replace_managed_containers(self):
+        init = {"name": "{{ .Release.Name }}-setup", "image": "example/setup"}
+        sidecar = {"name": "helper", "image": "example/helper"}
+        spec = render({"ruler": operator(initContainers=[init], sidecars=[sidecar])})[RULER]["spec"]
+        self.assertEqual(spec["initContainers"], [{**init, "name": "preview-setup"}])
+        self.assertIn(sidecar, spec["containers"])
+        for field in ("initContainers", "sidecars"):
+            for name in ("thanos-ruler", "config-reloader"):
+                with self.subTest(field=field, name=name):
+                    container = {"name": f'{{{{ print "{name}" }}}}', "image": "example/helper"}
+                    result = helm({"ruler": operator(**{field: [container]})})
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(f"ruler.{field} uses reserved Operator container name {name}", result.stderr)
+
+    def test_operator_grpc_tls_requires_mounted_certificate_and_key(self):
+        config = {"certFile": "/tls/tls.crt", "keyFile": "/tls/tls.key", "minVersion": "TLS12"}
+        spec = render({"ruler": operator({"grpcServerTlsConfig": config})})[RULER]["spec"]
+        self.assertEqual(spec["grpcServerTlsConfig"], config)
+        for tls, expected in (
+            ({"cert": {"secret": {"name": "certs", "key": "tls.crt"}}}, "certFile and keyFile"),
+            ({**config, "keySecret": {"name": "certs", "key": "tls.key"}}, "keySecret"),
+            ({**config, "keyFile": ""}, "certFile and keyFile"),
+            ({**config, "curves": ["X25519"]}, "Thanos >= 0.42.0"),
+        ):
+            with self.subTest(tls=tls):
+                result = helm({"ruler": operator({"grpcServerTlsConfig": tls})})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(expected, result.stderr)
+
+    def test_null_operator_version_uses_chart_app_version(self):
+        spec = render({"ruler": operator({"version": None})})[RULER]["spec"]
+        self.assertEqual(spec["version"], "0.39.2")
+
+    def test_tls_query_requires_explicit_address_and_operator_web_configuration(self):
+        tls = {"enabled": True, "existingSecret": "query-certs"}
+        web = {"tlsConfig": {"cert": {"secret": {"name": "cert", "key": "tls.crt"}},
+                             "keySecret": {"name": "cert", "key": "tls.key"}}}
+        for secret in ({"autoGenerated": True}, {"existingSecret": "query-certs"}):
+            with self.subTest(secret=secret):
+                result = helm({"https": {"enabled": True, **secret}, "ruler": operator({"web": web})})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("ruler.queries or ruler.operator.spec.queryConfig", result.stderr)
+        endpoints = ["https://preview-thanos-query.monitoring.svc.cluster.local:9090"]
+        no_tls = helm({"https": tls, "ruler": operator(queries=endpoints)})
+        self.assertNotEqual(no_tls.returncode, 0)
+        self.assertIn("web.tlsConfig", no_tls.stderr)
+        docs = render({"https": tls, "ruler": operator({"web": web, "routePrefix": "/rules"}, queries=endpoints),
+                       "metrics": {"enabled": True, "serviceMonitor": {"enabled": True}}})
+        self.assertEqual(docs[RULER]["spec"]["queryEndpoints"], endpoints)
+        self.assertEqual(docs["ServiceMonitor", NAME]["spec"]["endpoints"][0]["scheme"], "https")
+        main = next(c for c in docs[RULER]["spec"]["containers"] if c["name"] == "thanos-ruler")
+        self.assertEqual(main["readinessProbe"]["httpGet"], {"port": "http", "path": "/-/ready", "scheme": "HTTPS"})
+        for policy in ("RequireAnyClientCert", "RequireClientCert", "RequireAndVerifyClientCert"):
+            with self.subTest(policy=policy):
+                tls_config = {**web["tlsConfig"], "clientAuthType": policy}
+                result = helm({"ruler": operator({"web": {"tlsConfig": tls_config}})})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("config-reloader", result.stderr)
+        result = helm({"ruler": operator({"web": web}), "metrics": {"enabled": True, "serviceMonitor": {
+            "enabled": True, "extraParameters": {"scheme": "http"},
+        }}})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("metrics.serviceMonitor.extraParameters.scheme", result.stderr)
+
+    def test_tls_query_accepts_an_explicit_client_config_secret(self):
+        web = {"tlsConfig": {"cert": {"secret": {"name": "cert", "key": "tls.crt"}},
+                             "keySecret": {"name": "cert", "key": "tls.key"}}}
+        https = {"enabled": True, "existingSecret": "query-certs", "extraTlsServerConfig": {
+            "client_auth_type": "RequireAndVerifyClientCert",
+        }}
+        config = {"name": "query-client", "key": "query.yml"}
+        spec = render({"https": https, "ruler": operator({"web": web, "queryConfig": config})})[RULER]["spec"]
+        self.assertEqual(spec["queryConfig"], config)
+        self.assertNotIn("queryEndpoints", spec)
+
+    def test_custom_probe_cannot_use_wrong_scheme_on_ruler_listener(self):
+        web = {"tlsConfig": {"cert": {"secret": {"name": "cert", "key": "tls.crt"}},
+                             "keySecret": {"name": "cert", "key": "tls.key"}}}
+        for settings, expected, wrong in (({}, "HTTP", "HTTPS"), ({"web": web}, "HTTPS", "HTTP")):
+            for port in ("http", 10902):
+                with self.subTest(scheme=expected, port=port):
+                    probe = {"httpGet": {"path": "/-/ready", "port": port, "scheme": wrong}}
+                    values = {"ruler": operator(settings, customReadinessProbe=probe)}
+                    result = helm(values)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(f"ruler.customReadinessProbe.httpGet.scheme must be {expected}", result.stderr)
+                    probe["httpGet"]["scheme"] = expected
+                    spec = render(values)[RULER]["spec"]
+                    main = next(c for c in spec["containers"] if c["name"] == "thanos-ruler")
+                    self.assertEqual(main["readinessProbe"]["httpGet"], probe["httpGet"])
+
+    def test_operator_alert_link_uses_the_shared_url_derivation(self):
+        frontend = {"httpRoute": {"enabled": True, "hostnames": ["rules.example.com"]}}
+        values = {"queryFrontend": frontend, "ruler": operator(queryURL="https://fallback.example.com")}
+        self.assertEqual(render(values)[RULER]["spec"]["alertQueryUrl"], "https://rules.example.com")
+        frontend["httpRoute"]["enabled"] = False
+        self.assertEqual(render(values)[RULER]["spec"]["alertQueryUrl"], "https://fallback.example.com")
+
+
+if __name__ == "__main__":
+    unittest.main()

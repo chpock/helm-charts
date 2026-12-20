@@ -1,5 +1,6 @@
 # Copyright Broadcom, Inc. All Rights Reserved.
 # SPDX-License-Identifier: APACHE-2.0
+# Modified for the downstream Operator-managed Ruler mode.
 
 ## @section Global parameters
 ## Global Docker image parameters
@@ -3728,6 +3729,45 @@ ruler:
   ## @param ruler.enabled Enable/disable Thanos Ruler component
   ##
   enabled: false
+  operator:
+    ## @param ruler.operator.enabled Use Prometheus Operator instead of a chart-managed StatefulSet when ruler.enabled is true
+    ##
+    enabled: false
+    ## Additional ThanosRuler settings. Shared chart settings cannot be overridden here.
+    spec:
+      ## @param ruler.operator.spec.ruleSelector [object,nullable] Label selector for PrometheusRule objects. Null selects no rules; {} selects all rules in scope.
+      ##
+      ruleSelector: null
+      ## @param ruler.operator.spec.ruleNamespaceSelector [object,nullable] Namespace label selector. Null selects the Ruler's namespace; {} selects all watched namespaces.
+      ##
+      ruleNamespaceSelector: null
+      ## @param ruler.operator.spec.remoteWrite [array,nullable] Remote write destinations. A nonempty list runs Ruler in stateless mode and requires Thanos >= 0.24.0.
+      ##
+      remoteWrite: null
+      ## @param ruler.operator.spec.queryConfig [object,nullable] Secret name and key for the Query client configuration in the Ruler's namespace.
+      ## Leave ruler.queries empty and disable ruler.dnsDiscovery if it would find a Query endpoint.
+      ##
+      queryConfig: null
+      ## @param ruler.operator.spec.web [object,nullable] Operator web server settings. Set web.tlsConfig for TLS; the chart's https settings do not configure this server.
+      ##
+      web: null
+      ## @param ruler.operator.spec.grpcServerTlsConfig [object,nullable] gRPC TLS settings. Mount the certificate and key in the Ruler container and set certFile and keyFile.
+      ## Optional fields: caFile, minVersion (Thanos >= 0.37.0), cipherSuites and curves (Thanos >= 0.42.0).
+      ##
+      grpcServerTlsConfig: null
+      ## @param ruler.operator.spec.routePrefix [string,nullable] Path prefix for the Ruler web routes. Null leaves the Operator default.
+      ##
+      routePrefix: null
+      ## @param ruler.operator.spec.externalPrefix [string,nullable] External URL prefix for the Ruler UI.
+      ##
+      externalPrefix: null
+      ## @param ruler.operator.spec.serviceName [string,nullable] Name of an existing headless Service for the Operator StatefulSet, not the chart's client Service.
+      ## Null uses the Operator's default governing Service.
+      ##
+      serviceName: null
+      ## @param ruler.operator.spec.version [string,nullable] Thanos version for Operator feature checks. Null uses the chart app version. Match it to the image version.
+      ##
+      version: null
   ## @param ruler.logLevel Thanos Ruler log level
   ##
   logLevel: info
@@ -5516,7 +5556,8 @@ metrics:
     selector: {}
     ## @param metrics.serviceMonitor.extraParameters Any extra parameter to be added to the endpoint configured in the ServiceMonitor
     ## (e.g. tlsConfig for further customization of the HTTPS behavior)
-    ## Note that the 'scheme' is automatically set to 'https' when the 'https.enabled' flag is used in this chart.
+    ## The chart sets the 'scheme' to 'https' for chart-managed workloads when 'https.enabled' is true.
+    ## Set extraParameters for credentials or CA trust when scraping an Operator Ruler with web TLS.
     ## ref: https://github.com/prometheus-operator/prometheus-operator/blob/main/Documentation/api.md#monitoring.coreos.com/v1.Endpoint
     ##
     extraParameters: {}

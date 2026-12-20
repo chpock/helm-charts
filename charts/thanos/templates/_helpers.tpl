@@ -1,6 +1,7 @@
 {{/*
 Copyright Broadcom, Inc. All Rights Reserved.
 SPDX-License-Identifier: APACHE-2.0
+Modified for the downstream Operator-managed Ruler mode.
 */}}
 
 {{/* vim: set filetype=mustache: */}}
@@ -68,6 +69,125 @@ Return the proper Thanos compactor fullname
 */}}
 {{- define "thanos.ruler.fullname" -}}
 {{- printf "%s-%s" (include "common.names.fullname" .) "ruler" | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{/* Select the active Ruler backend. */}}
+{{- define "thanos.ruler.operator.enabled" -}}
+{{- if and .Values.ruler.enabled (default dict .Values.ruler.operator).enabled -}}true{{- end -}}
+{{- end -}}
+
+{{- define "thanos.ruler.native.enabled" -}}
+{{- if and .Values.ruler.enabled (not (include "thanos.ruler.operator.enabled" .)) -}}true{{- end -}}
+{{- end -}}
+
+{{/* Leave room within a 63-character volume name for thanos-ruler-, -rulefiles- and the index. */}}
+{{- define "thanos.ruler.operator.fullname" -}}
+{{- $name := include "thanos.ruler.fullname" . -}}
+{{- if gt (len $name) 32 -}}
+  {{- printf "%s-%s" ($name | trunc 19 | trimSuffix "-") ($name | sha256sum | trunc 12) -}}
+{{- else -}}
+  {{- $name -}}
+{{- end -}}
+{{- end -}}
+
+{{/* Match the Pods of this release's Ruler. */}}
+{{- define "thanos.ruler.selector" -}}
+{{- if include "thanos.ruler.operator.enabled" . -}}
+app.kubernetes.io/name: thanos-ruler
+thanos-ruler: {{ include "thanos.ruler.operator.fullname" . | quote }}
+{{- else -}}
+  {{- $podLabels := include "common.tplvalues.merge" (dict "values" (list .Values.ruler.podLabels .Values.commonLabels) "context" .) -}}
+  {{- include "common.labels.matchLabels" (dict "customLabels" $podLabels "context" .) }}
+app.kubernetes.io/component: ruler
+{{- end -}}
+{{- end -}}
+
+{{/* Match the client Service, not the governing or additional headless Services. */}}
+{{- define "thanos.ruler.operator.monitorSelector" -}}
+chpock.github.io/ruler-monitor: {{ include "thanos.ruler.fullname" . | quote }}
+{{- end -}}
+
+{{- define "thanos.ruler.operator.affinity" -}}
+{{- $ruler := .Values.ruler -}}
+{{- if $ruler.affinity -}}
+  {{- include "common.tplvalues.render" (dict "value" $ruler.affinity "context" .) -}}
+{{- else -}}
+  {{- $affinity := dict -}}
+  {{- $term := dict "topologyKey" "kubernetes.io/hostname" "labelSelector" (dict "matchLabels" (include "thanos.ruler.selector" . | fromYaml)) -}}
+  {{- range $field, $preset := dict "podAffinity" $ruler.podAffinityPreset "podAntiAffinity" $ruler.podAntiAffinityPreset -}}
+    {{- if eq $preset "hard" -}}
+      {{- $_ := set $affinity $field (dict "requiredDuringSchedulingIgnoredDuringExecution" (list $term)) -}}
+    {{- else if eq $preset "soft" -}}
+      {{- $_ := set $affinity $field (dict "preferredDuringSchedulingIgnoredDuringExecution" (list (dict "weight" 1 "podAffinityTerm" $term))) -}}
+    {{- end -}}
+  {{- end -}}
+  {{- with (include "common.affinities.nodes" $ruler.nodeAffinityPreset | fromYaml) -}}
+    {{- $_ := set $affinity "nodeAffinity" . -}}
+  {{- end -}}
+  {{- toYaml $affinity -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "thanos.ruler.operator.containers" -}}
+{{- $ruler := .context.Values.ruler -}}
+{{- $scheme := ternary "HTTPS" "HTTP" (not (empty .webTLS)) -}}
+{{- $main := dict "name" "thanos-ruler" -}}
+{{- if $ruler.containerSecurityContext.enabled -}}
+  {{- $_ := set $main "securityContext" (include "common.compatibility.renderSecurityContext" (dict "secContext" $ruler.containerSecurityContext "context" .context) | fromYaml) -}}
+{{- end -}}
+{{- $context := .context -}}
+{{- with $ruler.extraEnvVars -}}
+  {{- $env := include "common.tplvalues.render" (dict "value" . "context" $context) | fromYamlArray -}}
+  {{- range $env -}}
+    {{- if eq .name "POD_NAME" -}}{{- fail "ruler.extraEnvVars cannot replace the Operator's POD_NAME" -}}{{- end -}}
+  {{- end -}}
+  {{- /* Kubernetes expands env references in order; the Operator merge puts this patch first. */ -}}
+  {{- $podName := dict "name" "POD_NAME" "valueFrom" (dict "fieldRef" (dict "fieldPath" "metadata.name")) -}}
+  {{- $_ := set $main "env" (prepend $env $podName) -}}
+{{- end -}}
+{{- $envFrom := list -}}
+{{- with $ruler.extraEnvVarsCM -}}
+  {{- $envFrom = append $envFrom (dict "configMapRef" (dict "name" (tpl . $context))) -}}
+{{- end -}}
+{{- with $ruler.extraEnvVarsSecret -}}
+  {{- $envFrom = append $envFrom (dict "secretRef" (dict "name" (tpl . $context))) -}}
+{{- end -}}
+{{- if $envFrom -}}{{- $_ := set $main "envFrom" $envFrom -}}{{- end -}}
+{{- with $ruler.lifecycleHooks -}}
+  {{- $_ := set $main "lifecycle" (include "common.tplvalues.render" (dict "value" . "context" $context) | fromYaml) -}}
+{{- end -}}
+{{- range $kind, $target := dict "liveness" "healthy" "readiness" "ready" "startup" "ready" -}}
+  {{- $field := printf "%sProbe" $kind -}}
+  {{- $customField := printf "custom%sProbe" (title $kind) -}}
+  {{- $custom := index $ruler $customField -}}
+  {{- $settings := index $ruler $field -}}
+  {{- if $custom -}}
+    {{- $probe := include "common.tplvalues.render" (dict "value" $custom "context" $context) | fromYaml -}}
+    {{- with $probe.httpGet -}}
+      {{- if and (has (toString .port) (list "http" "10902")) (ne (default "HTTP" .scheme) $scheme) -}}
+        {{- fail (printf "ruler.%s.httpGet.scheme must be %s when probing the Operator Ruler web listener" $customField $scheme) -}}
+      {{- end -}}
+    {{- end -}}
+    {{- $_ := set $main $field $probe -}}
+  {{- else if $settings.enabled -}}
+    {{- $probe := include "common.tplvalues.render" (dict "value" (omit $settings "enabled") "context" $context) | fromYaml -}}
+    {{- $_ := set $probe "httpGet" (dict "port" "http" "path" (printf "/-/%s" $target) "scheme" $scheme) -}}
+    {{- $_ := set $main $field $probe -}}
+  {{- end -}}
+{{- end -}}
+{{- $sidecars := list -}}
+{{- with $ruler.sidecars -}}
+  {{- $sidecars = include "common.tplvalues.render" (dict "value" . "context" $context) | fromYamlArray -}}
+{{- end -}}
+{{- range $field, $containers := dict "initContainers" .initContainers "sidecars" $sidecars -}}
+  {{- range $containers -}}
+    {{- if has .name (list "thanos-ruler" "config-reloader") -}}
+      {{- fail (printf "ruler.%s uses reserved Operator container name %s" $field .name) -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- if gt (len $main) 1 -}}{{- $sidecars = prepend $sidecars $main -}}{{- end -}}
+{{- toYaml $sidecars -}}
 {{- end -}}
 
 {{/*
@@ -513,13 +633,115 @@ thanos: ruler alertmanagers
 
 {{/* Validate values of Thanos - Ruler configuration */}}
 {{- define "thanos.validateValues.ruler.config" -}}
-{{- if and .Values.ruler.enabled (not (include "thanos.ruler.createConfigmap" .)) (not .Values.ruler.existingConfigmap) -}}
+{{- if and (include "thanos.ruler.native.enabled" .) (not (include "thanos.ruler.createConfigmap" .)) (not .Values.ruler.existingConfigmap) -}}
 thanos: ruler configuration
     When enabling Ruler component, you must provide a valid configuration.
     There are three alternatives to provide it:
       1) Provide it using the 'ruler.config' parameter
       2) Provide it using an existing Configmap and using the 'ruler.existingConfigmap' parameter
       3) Put your ruler.yml under the 'files/conf/' directory
+{{- end -}}
+{{- end -}}
+
+{{/* Validate values of Thanos - Ruler settings incompatible with Operator mode */}}
+{{- define "thanos.ruler.operator.validateNativeSettings" -}}
+{{- $ruler := .Values.ruler -}}
+{{- $rollingUpdate := (default dict $ruler.updateStrategy).rollingUpdate | default dict -}}
+{{- $unsupported := dict
+  "config" $ruler.config "existingConfigmap" $ruler.existingConfigmap
+  "autoscaling.enabled" $ruler.autoscaling.enabled "externalAutoscaler" $ruler.externalAutoscaler
+  "command" $ruler.command "args" $ruler.args "extraFlags" $ruler.extraFlags "dataPath" $ruler.dataPath
+  "persistence.existingClaim" (and $ruler.persistence.enabled $ruler.persistence.existingClaim)
+  "persistentVolumeClaimRetentionPolicy.enabled" (and $ruler.persistence.enabled $ruler.persistentVolumeClaimRetentionPolicy.enabled)
+  "updateStrategy.rollingUpdate.partition" $rollingUpdate.partition
+-}}
+{{- range $key, $value := $unsupported -}}
+  {{- if $value -}}
+    {{- fail (printf "ruler.%s is not supported with ruler.operator.enabled; see the supported settings in values.yaml" $key) -}}
+  {{- end -}}
+{{- end -}}
+{{- if and .Values.volumePermissions.enabled $ruler.persistence.enabled -}}
+  {{- fail "volumePermissions.enabled is not supported with ruler.operator.enabled; Operator manages the Ruler data mount" -}}
+{{- end -}}
+{{- /* Helm exposes the coalesced values, not whether an unchanged default was set explicitly. */ -}}
+{{- range $key, $pair := dict
+  "ruleFile" (list $ruler.ruleFile "/conf/rules/*.yml") "replicaLabel" (list $ruler.replicaLabel "replica")
+  "revisionHistoryLimit" (list $ruler.revisionHistoryLimit 10)
+  "containerPorts.http" (list $ruler.containerPorts.http 10902) "containerPorts.grpc" (list $ruler.containerPorts.grpc 10901)
+-}}
+  {{- if ne (toString (first $pair)) (toString (last $pair)) -}}
+    {{- fail (printf "ruler.%s cannot be customized with ruler.operator.enabled; the Operator owns it" $key) -}}
+  {{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/* Validate the literal Operator-only fields before applying defaults. */}}
+{{- define "thanos.ruler.operator.validateSpecFields" -}}
+{{- if and (ne . nil) (not (kindIs "map" .)) -}}
+  {{- fail "ruler.operator.spec must be a mapping" -}}
+{{- end -}}
+{{- $allowed := list "ruleSelector" "ruleNamespaceSelector" "remoteWrite" "queryConfig" "web" "grpcServerTlsConfig"
+  "externalPrefix" "routePrefix" "serviceName" "version" -}}
+{{- range $field, $_ := . -}}
+  {{- if not (has $field $allowed) -}}
+    {{- fail (printf "ruler.operator.spec.%s is not supported; see ruler.operator.spec in values.yaml" $field) -}}
+  {{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/* Validate Operator settings against shared values and the selected Thanos version. */}}
+{{- define "thanos.ruler.operator.validateSettings" -}}
+{{- $values := .context.Values -}}
+{{- $ruler := $values.ruler -}}
+{{- $webTLS := .webTLS -}}
+{{- $version := .version -}}
+{{- if and (default dict $ruler.operator.spec).remoteWrite (lt ($version.Compare (semver "0.24.0")) 0) -}}
+  {{- fail "ruler.operator.spec.remoteWrite requires Thanos >= 0.24.0" -}}
+{{- end -}}
+{{- if and (not $ruler.automountServiceAccountToken) (or (not $ruler.serviceAccount.create) $ruler.serviceAccount.automountServiceAccountToken) -}}
+  {{- fail "ruler.automountServiceAccountToken=false cannot be enforced on Operator Pods; disable token automount on the chart-managed ruler.serviceAccount instead" -}}
+{{- end -}}
+{{- if or $values.httpConfig $values.existingHttpConfigSecret $values.auth.basicAuthUsers -}}
+  {{- fail "httpConfig, existingHttpConfigSecret and auth.basicAuthUsers cannot be carried over to the Operator Ruler web server" -}}
+{{- end -}}
+{{- if and $values.https.enabled (not $webTLS) -}}
+  {{- fail "https.enabled requires ruler.operator.spec.web.tlsConfig for the Operator Ruler; the chart HTTP configuration does not configure that server" -}}
+{{- end -}}
+{{- if and $webTLS (lt ($version.Compare (semver "0.21.0")) 0) -}}
+  {{- fail "ruler.operator.spec.web.tlsConfig requires Thanos >= 0.21.0" -}}
+{{- end -}}
+{{- /* Exporter-toolkit accepts RequireClientCert as a legacy alias of RequireAnyClientCert. */ -}}
+{{- $requiresClientCert := list "RequireAnyClientCert" "RequireClientCert" "RequireAndVerifyClientCert" -}}
+{{- if and $webTLS (has $webTLS.clientAuthType $requiresClientCert) -}}
+  {{- fail "ruler.operator.spec.web.tlsConfig.clientAuthType must not require a client certificate: the Operator's config-reloader does not send one" -}}
+{{- end -}}
+{{- if and $values.https.enabled $values.https.clientAuthType (ne $webTLS.clientAuthType $values.https.clientAuthType) -}}
+  {{- fail "https.clientAuthType requires the same ruler.operator.spec.web.tlsConfig.clientAuthType setting" -}}
+{{- end -}}
+{{- $tls := .grpcTLS -}}
+{{- if ne $tls nil -}}
+  {{- if not (and (kindIs "map" $tls) (kindIs "string" $tls.certFile) (trim $tls.certFile) (kindIs "string" $tls.keyFile) (trim $tls.keyFile)) -}}
+    {{- fail "ruler.operator.spec.grpcServerTlsConfig requires certFile and keyFile mounted in the Ruler container" -}}
+  {{- end -}}
+  {{- range $field := keys $tls | sortAlpha -}}
+    {{- if not (has $field (list "caFile" "certFile" "keyFile" "minVersion" "cipherSuites" "curves")) -}}
+      {{- fail (printf "ruler.operator.spec.grpcServerTlsConfig.%s is not supported by the Operator" $field) -}}
+    {{- end -}}
+  {{- end -}}
+  {{- if and $tls.minVersion (lt ($version.Compare (semver "0.37.0")) 0) -}}
+    {{- fail "ruler.operator.spec.grpcServerTlsConfig.minVersion requires Thanos >= 0.37.0" -}}
+  {{- end -}}
+  {{- if and (or $tls.cipherSuites $tls.curves) (lt ($version.Compare (semver "0.42.0")) 0) -}}
+    {{- fail "ruler.operator.spec.grpcServerTlsConfig cipherSuites and curves require Thanos >= 0.42.0" -}}
+  {{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/* Verify the already rendered Operator client Service selector. */}}
+{{- define "thanos.ruler.operator.validateServiceSelector" -}}
+{{- $name := get (fromYaml .selector) "thanos-ruler" -}}
+{{- if not (and (kindIs "string" $name) (eq $name .name)) -}}
+  {{- fail (printf "ruler.service.labelSelectorsOverride must include thanos-ruler: %s in Operator mode" .name) -}}
 {{- end -}}
 {{- end -}}
 

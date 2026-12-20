@@ -1,6 +1,7 @@
 {{- /*
 Copyright Broadcom, Inc. All Rights Reserved.
 SPDX-License-Identifier: APACHE-2.0
+Modified for the downstream Operator-managed Ruler mode.
 */}}
 
 {{- if and .Values.ruler.enabled .Values.ruler.pdb.create }}
@@ -21,8 +22,6 @@ spec:
   {{- if or .Values.ruler.pdb.maxUnavailable ( not .Values.ruler.pdb.minAvailable ) }}
   maxUnavailable: {{ .Values.ruler.pdb.maxUnavailable | default 1 }}
   {{- end }}
-  {{- $podLabels := include "common.tplvalues.merge" ( dict "values" ( list .Values.ruler.podLabels .Values.commonLabels ) "context" . ) }}
   selector:
-    matchLabels: {{- include "common.labels.matchLabels" ( dict "customLabels" $podLabels "context" $ ) | nindent 6 }}
-      app.kubernetes.io/component: ruler
+    matchLabels: {{- include "thanos.ruler.selector" . | nindent 6 }}
 {{- end }}

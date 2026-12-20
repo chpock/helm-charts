@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -194,6 +195,12 @@ def build(chart, out):
         subprocess.run(
             ["helm", "template", "monitoring", archive, *args],
             stdout=subprocess.DEVNULL,
+            check=True,
+        )
+    if chart.name == "thanos":
+        subprocess.run(
+            [sys.executable, "-B", "tests/render_thanos_ruler.py"],
+            env={**os.environ, "THANOS_CHART": str(archive.resolve())},
             check=True,
         )
 

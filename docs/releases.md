@@ -12,6 +12,10 @@ Each release belongs to one chart. Its Git tag is `release/<chart-name>/<package
 
 [Chart CI](../.github/workflows/ci.yaml) runs on pull requests and pushes to `main`. It checks charts with changed sources or render cases, or all charts when a shared workflow, build script, or test changes. Before publishing, the release workflow runs the same package checks for the tagged chart alone. To check all charts locally, run `python3 scripts/chart_ci.py ci` from the repository root with Helm and `yq` v4 on `PATH`. Additional render cases belong in `tests/values/<chart>/*.yaml`.
 
+For Thanos, both CI and the release build run `tests/render_thanos_ruler.py` against the packaged chart.
+To run just these checks, replace the example path in `THANOS_CHART=/path/to/thanos-18.0.0.tgz python3 -B tests/render_thanos_ruler.py` with your archive path.
+Without `THANOS_CHART`, the suite uses `charts/thanos` and requires its dependencies to be built first.
+
 - For Thanos, run `helm dependency build charts/thanos` using the committed `Chart.lock`. Without the lock, `build` resolves new versions like `helm dependency update`; stop the release build rather than silently using them. A lock file cannot guarantee that a vendor still serves the dependency archives.
 - Run `helm lint`, render the chart with settings that exercise the changes, and build the `.tgz` with `helm package`. Inspect the **archive itself**: verify the package name and version, upstream coordinates, dependencies, license, and required notices. The chart-root `README.md` and `CHANGELOG.md` must be ours. No files from the chart's `upstream/` directory should be present.
 - Successful rendering does not prove that Kubernetes can pull the workload images. Before claiming a working default installation, test it with the same image access a consumer will have.

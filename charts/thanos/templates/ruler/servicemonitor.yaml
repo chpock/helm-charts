@@ -1,9 +1,20 @@
 {{- /*
 Copyright Broadcom, Inc. All Rights Reserved.
 SPDX-License-Identifier: APACHE-2.0
+Modified for the downstream Operator-managed Ruler mode.
 */}}
 
 {{- if and .Values.ruler.enabled .Values.metrics.enabled .Values.metrics.serviceMonitor.enabled }}
+{{- $operator := include "thanos.ruler.operator.enabled" . }}
+{{- $https := .Values.https.enabled }}
+{{- if $operator }}
+  {{- $spec := default dict .Values.ruler.operator.spec }}
+  {{- $https = not (empty (default dict $spec.web).tlsConfig) }}
+  {{- $extra := default dict .Values.metrics.serviceMonitor.extraParameters }}
+  {{- if and (hasKey $extra "scheme") (ne $extra.scheme (ternary "https" "http" $https)) }}
+    {{- fail (printf "metrics.serviceMonitor.extraParameters.scheme must be %s for the Operator Ruler web configuration" (ternary "https" "http" $https)) }}
+  {{- end }}
+{{- end }}
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:
@@ -33,7 +44,7 @@ spec:
       {{- if .Values.metrics.serviceMonitor.relabelings }}
       relabelings: {{ toYaml .Values.metrics.serviceMonitor.relabelings | nindent 8 }}
       {{- end }}
-      {{- if .Values.https.enabled }}
+      {{- if $https }}
       scheme: https
       {{- end }}
       {{- if .Values.metrics.serviceMonitor.extraParameters }}
@@ -45,5 +56,15 @@ spec:
   selector:
     matchLabels: {{- include "common.labels.matchLabels" ( dict "customLabels" .Values.commonLabels "context" $ ) | nindent 6 }}
       app.kubernetes.io/component: ruler
-      {{- include "thanos.servicemonitor.selector" . | nindent 6 -}}
+      {{- if $operator }}
+      {{- include "thanos.servicemonitor.matchLabels" . | nindent 6 }}
+      {{- with .Values.metrics.serviceMonitor.selector }}
+        {{- with omit (include "common.tplvalues.render" (dict "value" . "context" $) | fromYaml) "chpock.github.io/ruler-monitor" }}
+          {{- toYaml . | nindent 6 }}
+        {{- end }}
+      {{- end }}
+      {{- include "thanos.ruler.operator.monitorSelector" . | nindent 6 }}
+      {{- else }}
+      {{- include "thanos.servicemonitor.selector" . | nindent 6 }}
+      {{- end }}
 {{- end }}

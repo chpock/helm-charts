@@ -1,18 +1,26 @@
 {{- /*
 Copyright Broadcom, Inc. All Rights Reserved.
 SPDX-License-Identifier: APACHE-2.0
+Modified for the downstream Operator-managed Ruler mode.
 */}}
 
 {{- if .Values.ruler.enabled -}}
+{{- $operator := include "thanos.ruler.operator.enabled" . -}}
 apiVersion: v1
 kind: Service
 metadata:
   name: {{ include "thanos.ruler.fullname" . }}
   namespace: {{ include "common.names.namespace" . }}
   {{- $labels := include "common.tplvalues.merge" ( dict "values" ( list .Values.ruler.service.labels .Values.commonLabels ) "context" . ) }}
+  {{- if $operator }}
+    {{- $labels = omit (fromYaml $labels) "chpock.github.io/ruler-monitor" | toYaml }}
+  {{- end }}
   labels: {{- include "common.labels.standard" ( dict "customLabels" $labels "context" $ ) | nindent 4 }}
     app.kubernetes.io/component: ruler
     {{- include "thanos.servicemonitor.matchLabels" . | nindent 4 -}}
+  {{- if and $operator .Values.metrics.enabled .Values.metrics.serviceMonitor.enabled }}
+    {{- include "thanos.ruler.operator.monitorSelector" . | nindent 4 }}
+  {{- end }}
   {{- if or .Values.ruler.service.annotations .Values.commonAnnotations }}
   {{- $annotations := include "common.tplvalues.merge" ( dict "values" ( list .Values.ruler.service.annotations .Values.commonAnnotations ) "context" . ) }}
   annotations: {{- include "common.tplvalues.render" ( dict "value" $annotations "context" $) | nindent 4 }}
@@ -61,10 +69,12 @@ spec:
     {{- end }}
   selector:
     {{- if .Values.ruler.service.labelSelectorsOverride }}
-    {{- include "common.tplvalues.render" (dict "value" .Values.ruler.service.labelSelectorsOverride "context" $) | nindent 4 }}
+    {{- $selector := include "common.tplvalues.render" (dict "value" .Values.ruler.service.labelSelectorsOverride "context" $) }}
+    {{- if $operator }}
+      {{- include "thanos.ruler.operator.validateServiceSelector" (dict "selector" $selector "name" (include "thanos.ruler.operator.fullname" .)) }}
+    {{- end }}
+    {{- $selector | nindent 4 }}
     {{- else }}
-    {{- $podLabels := include "common.tplvalues.merge" ( dict "values" ( list .Values.ruler.podLabels .Values.commonLabels ) "context" . ) }}
-    {{- include "common.labels.matchLabels" ( dict "customLabels" $podLabels "context" $ ) | nindent 4 }}
-    app.kubernetes.io/component: ruler
+    {{- include "thanos.ruler.selector" . | nindent 4 }}
     {{- end }}
 {{- end }}

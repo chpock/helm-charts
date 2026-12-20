@@ -20,6 +20,17 @@ helm install monitoring charts/thanos --namespace monitoring --create-namespace
 
 The first command fetches `common` and `minio` at the versions recorded in `Chart.lock`. The second lets you inspect the manifests without installing them. To supply your own settings, pass `-f my-values.yaml` to both `template` and `install`. Use `helm show values charts/thanos` to read the defaults and parameter descriptions.
 
+## Prometheus Operator-managed Ruler
+
+Set `ruler.enabled: true` to enable the file-based Ruler.
+Also set `ruler.operator.enabled: true` to load rules from `PrometheusRule` objects instead.
+Both modes use the chart's client Service, object storage and Alertmanager settings.
+Both modes name the Pod ports `http` and `grpc`.
+
+Install Prometheus Operator and the required CRDs first.
+Changes to Operator web or remote write settings roll the Ruler Pods by default. With `OnDelete`, replace the Pods manually.
+See [Operator-managed Ruler](docs/operator-ruler.md) for a working values example, settings supported by each backend, and what to check before switching an existing Ruler.
+
 ## Upgrading and identifying the base
 
 Read the [downstream changelog](CHANGELOG.md), rebuild dependencies after changing the source version, and render the chart with the values, release name, and namespace used by your deployment. To upgrade the release above using your own values file:

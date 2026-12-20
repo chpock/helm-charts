@@ -1,6 +1,7 @@
 {{- /*
 Copyright Broadcom, Inc. All Rights Reserved.
 SPDX-License-Identifier: APACHE-2.0
+Modified for the downstream Operator-managed Ruler mode.
 */}}
 
 {{- if and .Values.query.enabled .Values.query.networkPolicy.enabled }}
@@ -118,6 +119,25 @@ spec:
           {{- end }}
         {{- end }}
       {{- end }}
+    {{- if and (include "thanos.ruler.operator.enabled" .) (not .Values.query.networkPolicy.allowExternal) }}
+    {{- /*
+    With ruler.operator.enabled=false, the first ingress rule above already allows
+    native Ruler Pods to reach Query. Its common.labels.matchLabels selector uses
+    the shared chart name and release instance labels, not the component label.
+    With ruler.operator.enabled=true, Prometheus Operator sets the Pod's
+    app.kubernetes.io/name to thanos-ruler instead of the chart name. Those Pods
+    do not match the shared selector. Allow only this release's ThanosRuler Pods
+    to reach Query's HTTP port for rule evaluation.
+    */}}
+    - ports:
+        - port: {{ .Values.query.containerPorts.http }}
+        {{- if ne (int .Values.query.service.ports.http) (int .Values.query.containerPorts.http) }}
+        - port: {{ .Values.query.service.ports.http }}
+        {{- end }}
+      from:
+        - podSelector:
+            matchLabels: {{- include "thanos.ruler.selector" . | nindent 14 }}
+    {{- end }}
     {{- if .Values.query.networkPolicy.extraIngress }}
     {{- include "common.tplvalues.render" ( dict "value" .Values.query.networkPolicy.extraIngress "context" $ ) | nindent 4 }}
     {{- end }}

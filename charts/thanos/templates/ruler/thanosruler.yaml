@@ -1,0 +1,187 @@
+{{- /* SPDX-License-Identifier: APACHE-2.0 */ -}}
+
+{{- if include "thanos.ruler.operator.enabled" . }}
+{{- include "thanos.ruler.operator.validateNativeSettings" . -}}
+{{- $ruler := .Values.ruler -}}
+{{- include "thanos.ruler.operator.validateSpecFields" $ruler.operator.spec -}}
+{{- $extensions := default dict $ruler.operator.spec -}}
+{{- $version := default .Chart.AppVersion $extensions.version -}}
+{{- $semver := semver $version }}
+apiVersion: monitoring.coreos.com/v1
+kind: ThanosRuler
+spec:
+  portName: http
+  image: {{ include "thanos.image" . | quote }}
+  imagePullPolicy: {{ .Values.image.pullPolicy | toJson }}
+  replicas: {{ $ruler.replicaCount | toJson }}
+  evaluationInterval: {{ $ruler.evalInterval | toJson }}
+  logLevel: {{ $ruler.logLevel | toJson }}
+  logFormat: {{ $ruler.logFormat | toJson }}
+  serviceAccountName: {{ include "thanos.ruler.serviceAccountName" . | quote }}
+  podManagementPolicy: {{ $ruler.podManagementPolicy | toJson }}
+  version: {{ $version | quote }}
+  {{- range $field, $value := omit $extensions "version" "queryConfig" }}
+    {{- if ne $value nil }}
+  {{- toYaml (dict $field $value) | nindent 2 }}
+    {{- end }}
+  {{- end }}
+  {{- with (include "thanos.imagePullSecrets" . | fromYaml).imagePullSecrets }}
+  imagePullSecrets: {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- if $ruler.resources }}
+  resources: {{- toYaml $ruler.resources | nindent 4 }}
+  {{- else if ne $ruler.resourcesPreset "none" }}
+  resources: {{- include "common.resources.preset" (dict "type" $ruler.resourcesPreset) | nindent 4 }}
+  {{- end }}
+  {{- with $ruler.dnsConfig }}
+  dnsConfig: {{- include "common.tplvalues.render" (dict "value" . "context" $) | fromYaml | toYaml | nindent 4 }}
+  {{- end }}
+  {{- with $ruler.nodeSelector }}
+  nodeSelector: {{- include "common.tplvalues.render" (dict "value" . "context" $) | fromYaml | toYaml | nindent 4 }}
+  {{- end }}
+  {{- with $ruler.updateStrategy }}
+    {{- $strategy := omit . "rollingUpdate" }}
+    {{- with (omit (default dict .rollingUpdate) "partition") }}
+      {{- $_ := set $strategy "rollingUpdate" . }}
+    {{- end }}
+  updateStrategy: {{- toYaml $strategy | nindent 4 }}
+  {{- end }}
+  {{- with $ruler.hostAliases }}
+  hostAliases: {{- include "common.tplvalues.render" (dict "value" . "context" $) | fromYamlArray | toYaml | nindent 4 }}
+  {{- end }}
+  {{- $initContainers := list }}
+  {{- with $ruler.initContainers }}
+    {{- $initContainers = include "common.tplvalues.render" (dict "value" . "context" $) | fromYamlArray }}
+  initContainers: {{- toYaml $initContainers | nindent 4 }}
+  {{- end }}
+  {{- with $ruler.tolerations }}
+  tolerations: {{- include "common.tplvalues.render" (dict "value" . "context" $) | fromYamlArray | toYaml | nindent 4 }}
+  {{- end }}
+  {{- with $ruler.topologySpreadConstraints }}
+  topologySpreadConstraints: {{- include "common.tplvalues.render" (dict "value" . "context" $) | fromYamlArray | toYaml | nindent 4 }}
+  {{- end }}
+  {{- with $ruler.extraVolumeMounts }}
+  volumeMounts: {{- include "common.tplvalues.render" (dict "value" . "context" $) | fromYamlArray | toYaml | nindent 4 }}
+  {{- end }}
+  {{- with $ruler.extraVolumes }}
+  volumes: {{- include "common.tplvalues.render" (dict "value" . "context" $) | fromYamlArray | toYaml | nindent 4 }}
+  {{- end }}
+  {{- with $ruler.dnsPolicy }}
+  dnsPolicy: {{ . | toJson }}
+  {{- end }}
+  {{- with $ruler.schedulerName }}
+  schedulerName: {{ . | toJson }}
+  {{- end }}
+  {{- with $ruler.priorityClassName }}
+  priorityClassName: {{ . | toJson }}
+  {{- end }}
+  {{- if $ruler.podSecurityContext.enabled }}
+  securityContext: {{- include "common.compatibility.renderSecurityContext" (dict "secContext" $ruler.podSecurityContext "context" .) | fromYaml | toYaml | nindent 4 }}
+  {{- end }}
+  {{- with (include "thanos.ruler.operator.affinity" . | fromYaml) }}
+  affinity: {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- $annotations := include "common.tplvalues.merge" (dict "values" (list $ruler.podAnnotations .Values.commonAnnotations) "context" .) | fromYaml }}
+  {{- /* The Operator copies Pod labels into the selector before setting its own version on the Pod. */}}
+  {{- $labels := include "common.tplvalues.merge" (dict "values" (list $ruler.podLabels .Values.commonLabels) "context" .) | fromYaml }}
+  {{- $labels = omit $labels "app.kubernetes.io/version" }}
+  labels:
+    ruler_cluster: {{ $ruler.clusterName | toJson }}
+  storage:
+    {{- if $ruler.persistence.enabled }}
+    volumeClaimTemplate:
+      spec:
+        accessModes: {{- toYaml $ruler.persistence.accessModes | nindent 10 }}
+        resources:
+          requests:
+            storage: {{ $ruler.persistence.size | toJson }}
+        {{- $class := include "common.storage.class" (dict "persistence" $ruler.persistence "global" .Values.global) | fromYaml }}
+        {{- if hasKey $class "storageClassName" }}
+        storageClassName: {{ $class.storageClassName | toJson }}
+        {{- end }}
+      {{- with $ruler.persistence.annotations }}
+      metadata:
+        annotations: {{- include "common.tplvalues.render" (dict "value" . "context" $) | fromYaml | toYaml | nindent 10 }}
+      {{- end }}
+    {{- else }}
+    emptyDir: {}
+    {{- end }}
+  {{- $endpoints := list }}
+  {{- if ne $ruler.queries nil }}
+    {{- if not (kindIs "slice" $ruler.queries) }}
+      {{- fail "ruler.queries must be a list of endpoint strings" }}
+    {{- end }}
+    {{- range $index, $endpoint := $ruler.queries }}
+      {{- if not (kindIs "string" $endpoint) }}
+        {{- fail (printf "ruler.queries contains a non-string entry at index %d" $index) }}
+      {{- end }}
+    {{- end }}
+    {{- $endpoints = $ruler.queries }}
+  {{- end }}
+  {{- if and .Values.query.enabled $ruler.dnsDiscovery.enabled (not (include "thanos.httpConfigEnabled" .)) }}
+    {{- $endpoint := printf "dnssrv+_http._tcp.%s.%s.svc.%s" (include "thanos.query.fullname" .) .Release.Namespace .Values.clusterDomain }}
+    {{- $endpoints = prepend $endpoints $endpoint }}
+  {{- end }}
+  {{- if ne $extensions.queryConfig nil }}
+    {{- $ref := $extensions.queryConfig }}
+    {{- if not (and (kindIs "map" $ref) (kindIs "string" $ref.name) (kindIs "string" $ref.key) (trim $ref.name) (trim $ref.key)) }}
+      {{- fail "ruler.operator.spec.queryConfig requires a Secret name and key" }}
+    {{- end }}
+    {{- if $endpoints }}
+      {{- fail "ruler.operator.spec.queryConfig cannot be combined with ruler.queries or automatic Query discovery; leave ruler.queries empty and set ruler.dnsDiscovery.enabled=false" }}
+    {{- end }}
+  queryConfig: {{- toYaml $ref | nindent 4 }}
+  {{- else if $endpoints }}
+  queryEndpoints: {{- toYaml $endpoints | nindent 4 }}
+  {{- else }}
+    {{- fail "No usable Query endpoint: set ruler.queries or ruler.operator.spec.queryConfig (automatic discovery does not support Query TLS or authentication)" }}
+  {{- end }}
+  {{- with (include "thanos.ruler.queryURL" .) }}
+  alertQueryUrl: {{ . | quote }}
+  {{- end }}
+  {{- if $ruler.alertmanagersConfig }}
+  alertmanagersConfig:
+    name: {{ include "thanos.ruler.fullname" . | printf "%s-alertmanagers-config" | quote }}
+    key: alertmanagers_config.yml
+  {{- else }}
+  alertmanagersUrl: {{- toYaml $ruler.alertmanagers | nindent 4 }}
+  {{- end }}
+  {{- $managedObjstore := include "thanos.createObjstoreSecret" . }}
+  objectStorageConfig:
+    name: {{ include "thanos.objstoreSecretName" . | quote }}
+    key: {{ ternary "objstore.yml" (include "thanos.objstoreSecretKey" .) (not (empty $managedObjstore)) | quote }}
+  {{- $webTLS := (default dict $extensions.web).tlsConfig }}
+  {{- include "thanos.ruler.operator.validateSettings" (dict "context" . "webTLS" $webTLS "grpcTLS" $extensions.grpcServerTlsConfig "version" $semver) }}
+  {{- with (include "thanos.ruler.operator.containers" (dict "context" . "webTLS" $webTLS "initContainers" $initContainers) | fromYamlArray) }}
+  containers: {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- if $managedObjstore }}
+    {{- $_ := set $annotations "checksum/objstore-configuration" (include "thanos.objstoreConfig" . | sha256sum) }}
+  {{- end }}
+  {{- /* The Operator mounts web config via subPath. Thanos reads remote write only at startup. */}}
+  {{- with $extensions.web }}
+    {{- $_ := set $annotations "checksum/ruler-web" (mustToJson . | sha256sum) }}
+  {{- end }}
+  {{- with $extensions.remoteWrite }}
+    {{- $_ := set $annotations "checksum/ruler-remote-write" (mustToJson . | sha256sum) }}
+  {{- end }}
+  {{- if or $annotations $labels }}
+  podMetadata:
+    {{- with $annotations }}
+    annotations: {{- toYaml . | nindent 6 }}
+    {{- end }}
+    {{- with $labels }}
+    labels: {{- toYaml . | nindent 6 }}
+    {{- end }}
+  {{- end }}
+{{- /* Keep spec values templated before resource metadata, as in the original rendering. */}}
+metadata:
+  name: {{ include "thanos.ruler.operator.fullname" . | quote }}
+  namespace: {{ include "common.names.namespace" . | quote }}
+  {{- with (include "common.tplvalues.merge" (dict "values" (list $ruler.statefulsetLabels .Values.commonLabels) "context" .) | fromYaml) }}
+  labels: {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with (include "common.tplvalues.merge" (dict "values" (list $ruler.statefulsetAnnotations .Values.commonAnnotations) "context" .) | fromYaml) }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- end -}}

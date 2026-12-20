@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Add an opt-in Prometheus Operator backend for Thanos Ruler. Set `ruler.operator.enabled: true` alongside `ruler.enabled: true` to select `PrometheusRule` objects while reusing common Ruler settings and the chart's client Service.
+  Both backends use the same required chart-level object storage and Alertmanager settings.
+  `ruler.operator.spec` accepts only the additional Operator settings listed in `values.yaml`.
+  The chart sets the Operator's HTTP port name to `http` to match the file-based backend.
+  Changes to web and remote write settings trigger a Pod rollout under `RollingUpdate`.
+  The chart rejects nonempty remote write settings for Thanos versions below `0.24.0`.
+- The default file-based backend is unchanged. See [Operator-managed Ruler](docs/operator-ruler.md) for supported settings and migration limits.
+
 ## 18.0.0
 
 - First release of the downstream Thanos chart. Chart `18.0.0` is based on Bitnami chart `17.6.0`; the Thanos application remains at `0.39.2`. The templates, default values, and image references are unchanged.

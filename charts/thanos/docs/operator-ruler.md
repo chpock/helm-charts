@@ -1,0 +1,206 @@
+# Operator-managed Thanos Ruler
+
+Use Prometheus Operator when you want Thanos Ruler to discover `PrometheusRule` objects and reload the rules when those objects change.
+The Thanos chart keeps the Ruler and its client Service in the same release as Query.
+You do not need to define a `ThanosRuler` resource yourself or install the Ruler as part of a different Helm release.
+
+## Enable the backend
+
+Install Prometheus Operator and the `ThanosRuler` and `PrometheusRule` CRDs before installing the chart with this backend.
+The Operator must watch the Ruler's namespace and the namespaces that contain its rules.
+The chart does not install the Operator or its CRDs.
+The mapping in this guide was checked against Prometheus Operator v0.93.1 and Thanos v0.39.2.
+Use a CRD and Operator that support the fields you enable.
+
+| `ruler.enabled` | `ruler.operator.enabled` | Result |
+| --- | --- | --- |
+| `false` | Either | No Ruler workload |
+| `true` | `false` (default) | Helm manages the StatefulSet; Ruler reads rule files |
+| `true` | `true` | Helm manages a `ThanosRuler` resource; the Operator manages the StatefulSet, governing Service and rule files |
+
+This values file runs a Ruler with one recording rule and uses the chart's Query Service.
+Both backends require object storage and Alertmanager settings in the chart values.
+For this example, create a Secret named `thanos-objstore` in the release namespace with the object storage configuration in the `objstore.yml` key.
+Set `ruler.alertmanagers` to the URL of your Alertmanager Service.
+
+```yaml
+existingObjstoreSecret: thanos-objstore
+ruler:
+  enabled: true
+  alertmanagers:
+    - http://alertmanager.monitoring.svc.cluster.local:9093
+  operator:
+    enabled: true
+    spec:
+      ruleSelector:
+        matchLabels:
+          rules.example.com/evaluator: thanos
+metrics:
+  enabled: true
+  prometheusRule:
+    enabled: true
+    additionalLabels:
+      rules.example.com/evaluator: thanos
+    groups:
+      - name: example
+        rules:
+          - record: example:ruler_eval
+            expr: vector(1)
+```
+
+Save it as `ruler-values.yaml` and render with `helm template monitoring charts/thanos --namespace monitoring -f ruler-values.yaml` after building chart dependencies.
+The label in the example selects the Kubernetes rule object; it does not label the recorded series.
+You can also supply the rule objects independently of this chart.
+The Operator chooses them using `ruler.operator.spec.ruleSelector` and `ruleNamespaceSelector`:
+
+| Field | Omitted or `null` | `{}` |
+| --- | --- | --- |
+| `ruleSelector` | Select no rules | Select all rule objects in the selected namespaces |
+| `ruleNamespaceSelector` | Search only the Ruler's namespace | Search all namespaces the Operator can watch |
+
+If the release already has a saved selector, upgrade with a complete values file and `--reset-values` to remove it.
+With `--reuse-values`, Helm may reuse previous keys, even when a new value is `null`.
+
+## Settings shared with the file-based backend
+
+| Settings | Operator backend behavior |
+| --- | --- |
+| `replicaCount`, `evalInterval`, `logLevel`, `logFormat` | Set replicas (including `0`), rule evaluation interval and logging. The chart still defaults to `1m`, not the Operator default of `15s`. |
+| `resources`, `resourcesPreset` | Explicit resources take priority over the preset. The Operator adds a `200Mi` memory request if none is specified. |
+| `clusterName` | Sets the `ruler_cluster` external label for recorded series and alerts. The Operator also adds `thanos_ruler_replica` and drops it from outgoing alerts. Native mode uses `replica` by default. For deduplication across Operator Ruler replicas, add `thanos_ruler_replica` to `query.replicaLabel` alongside your existing replica labels. |
+| `persistence.enabled`, `storageClass`, `accessModes`, `size`, `annotations` | Set the Operator's claim template (8 GiB per replica by default), or `emptyDir` if persistence is disabled. The Operator mounts data at `/thanos/data`, not `/data`. It does not use the native PVCs. |
+| `podLabels`, `podAnnotations`, `statefulsetLabels`, `statefulsetAnnotations` | Pod metadata maps to `spec.podMetadata`; StatefulSet metadata is passed through the resource's metadata. Operator-owned metadata takes precedence. Changing Pod labels can recreate the StatefulSet because those labels also form part of its selector. |
+| Scheduling and Pod security | `affinity`, affinity presets, `nodeSelector`, `tolerations`, `topologySpreadConstraints`, `schedulerName`, `priorityClassName`, `hostAliases`, `dnsPolicy`, `dnsConfig` and `podSecurityContext` carry over. Pod affinity presets select Pods of this Operator-managed Ruler. If you set selectors in your own affinity or topology spread constraints, use labels the Operator sets. |
+| `podManagementPolicy`, `updateStrategy` | The chart keeps its `OrderedReady` default instead of the Operator's `Parallel` default and passes supported update strategy fields. The Operator API does not support rolling update partitions. Changing the Pod management policy can recreate the StatefulSet. |
+| Containers, probes and volumes | The chart applies `containerSecurityContext`, `extraEnvVars*`, `lifecycleHooks` and the probe settings to the `thanos-ruler` container. The Operator merges that patch with its own container. Probes and lifecycle hooks can use the same `http` port name as in native mode. `sidecars`, `initContainers`, `extraVolumes` and `extraVolumeMounts` are supported; do not use reserved container names or mount over Operator-managed paths. |
+| `serviceAccount.*`, `pdb`, `networkPolicy` | The chart retains these resources. The Operator API has no Pod-level token automount field, so the ServiceAccount controls automount. The chart-managed account defaults to `ruler.serviceAccount.automountServiceAccountToken: false`; unlike the native Pods, Operator Pods do not override that default. |
+
+The Operator reserves `POD_NAME` for replica labels. Values in `extraEnvVars` can reference it but must not replace it.
+Custom HTTP probes that use the Ruler's web port must use the same HTTP or HTTPS scheme as its listener.
+The chart's default probes use `/-/healthy` and `/-/ready`, even if the UI has a route prefix.
+
+The image, pull policy and pull Secrets use the chart's image settings.
+The chart sets `spec.version` to its Thanos app version, because the Operator checks that field when deciding which features to enable.
+If you select a different Thanos version, set `ruler.operator.spec.version` to match the image, including when the new image is configured under `image`.
+The Operator sets the Pod label `app.kubernetes.io/version` from that version.
+The chart omits this key from the Pod labels it passes to the Operator, even if you set it in `commonLabels` or `ruler.podLabels`.
+Otherwise the StatefulSet selector could require a different version from the one on its Pods.
+
+### Restricted Pod Security
+
+The default `ruler.containerSecurityContext` applies only to the main container.
+In namespaces enforcing the Kubernetes Restricted policy, set these options at Pod level so they also apply to the Operator's `config-reloader`.
+The v0.93.1 reloader image uses the name `nobody`.
+Set a nonzero numeric `runAsUser` allowed by your cluster so the kubelet can verify that the reloader runs as a non-root user.
+
+```yaml
+ruler:
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 1001
+    seccompProfile:
+      type: RuntimeDefault
+```
+
+### Query, alerts and storage
+
+- By default, the Ruler uses DNS discovery of the chart's HTTP Query Service. `ruler.dnsDiscovery.enabled: false` disables discovery in this direction only. Use `ruler.queries` for explicit evaluation endpoints.
+  If Query needs client credentials or a custom CA, set `ruler.operator.spec.queryConfig` to a Secret name and key in the Ruler's namespace. Leave `ruler.queries` empty and disable DNS discovery if it would find an endpoint.
+  Use explicit Query endpoints if `namespaceOverride` differs from the release namespace, since the automatic address uses the release namespace.
+- `ruler.queryURL` sets the link in alerts, not the endpoint for evaluation. Both backends use the same URL derivation, including Query Frontend overrides.
+  For automatic alert links from an HTTPRoute, put a concrete, literal Query Frontend hostname first.
+  The default internal link assumes HTTP, the Helm release namespace and the untruncated Query Service name. Set `ruler.queryURL` if these assumptions do not match and no Query Frontend override applies.
+- Both backends require exactly one of `ruler.alertmanagers` (URLs) and `ruler.alertmanagersConfig` (configuration in a chart-managed Secret).
+- Both backends require `objstoreConfig` or `existingObjstoreSecret`. The Operator backend uses the same Secret name and key.
+- A nonempty `ruler.operator.spec.remoteWrite` list runs Ruler in stateless mode. The chart rejects this setting for Thanos versions below `0.24.0`.
+
+### Applying configuration changes
+
+With the default `RollingUpdate` strategy, changes to `ruler.operator.spec.web`, `ruler.operator.spec.remoteWrite` or the chart-managed object storage configuration trigger a Pod rollout through checksum annotations.
+The Operator mounts the web configuration as a single file that does not receive Secret updates, and Thanos reads remote write configuration only at startup.
+Reloading rules does not apply these changes.
+With `OnDelete`, replace the Pods manually after the update.
+
+The chart does not hash the contents of external Secrets.
+If you change startup-only settings in an external Secret or change `ruler.alertmanagersConfig` without changing the Secret reference, restart the Ruler Pods to apply the new configuration.
+
+## Services, monitoring and transport
+
+The chart's Ruler Service selects only Pods of the `ThanosRuler` from this release.
+The optional additional headless Service selects those same Pods by default and does not use `ruler.service.labelSelectorsOverride`.
+Both Services target the Pod ports by name: `http` (10902) and `grpc` (10901).
+You can change the exposed Service port numbers under `ruler.service.ports`.
+Keep the `thanos-ruler: <resource name>` selector if you override the client Service selector.
+Use the actual `ThanosRuler` name, which may differ from the Service name.
+The chart shortens long CR names so the Operator can append its rule-volume suffix within Kubernetes' name limit.
+
+Query can discover the Ruler's gRPC endpoint for the Rules API using `query.dnsDiscovery.enabled`; it uses the additional headless Service when enabled.
+The SRV address uses Helm's release namespace.
+If `namespaceOverride` moves the Service to a different namespace, Query's automatic Ruler discovery will look in the wrong namespace.
+HTTPRoute points to the main client Service by its rendered name.
+Ingress uses the untruncated Service name for the main host and `extraHosts`.
+If the chart truncates the Service name, those Ingress rules reference a Service name that the chart does not create.
+The default Operator-owned headless Service, `thanos-ruler-operated`, is not the chart's client endpoint and can select several Rulers in a namespace.
+The chart sets `ThanosRuler.spec.portName` to `http` instead of the Operator default `web`.
+Other `ThanosRuler` objects sharing this Service must also use `http` for the Service to resolve the HTTP port on all selected Pods.
+`ruler.operator.spec.serviceName` changes only the governing Service; if you set it, create that separate headless Service before the Ruler and use the Operator's required Pod selector.
+
+Set `metrics.enabled` and `metrics.serviceMonitor.enabled` to scrape the main Service.
+Install the `ServiceMonitor` CRD and configure Prometheus to select the monitor.
+The monitor uses the usual chart selector plus a reserved `chpock.github.io/ruler-monitor` label to select the main Service and exclude the Operator's governing Service.
+The monitor looks for Services in the Helm release namespace.
+If `namespaceOverride` moves the Ruler Service to another namespace, the monitor does not find it.
+The monitor can also miss the Service if you override an identity label that its selector still expects.
+
+The monitor uses the Service's `http` port.
+Prometheus scrapes `/metrics` by default, even if `spec.routePrefix` changes the UI's route.
+Set `metrics.serviceMonitor.extraParameters.path` to scrape a different path.
+Use `metrics.serviceMonitor.extraParameters` for other scrape settings such as TLS trust.
+Do not repeat an endpoint field already set by the chart; that can produce duplicate YAML keys.
+The port and scheme must match the Ruler Service and web listener.
+Install the Gateway API CRDs if using HTTPRoute.
+
+The chart's shared `https.enabled` setting does not configure the Operator Ruler's web server.
+If that setting is on, configure `ruler.operator.spec.web.tlsConfig`; the chart rejects a configuration that would leave the Ruler on HTTP.
+The chart also rejects `httpConfig`, `existingHttpConfigSecret` and `auth.basicAuthUsers` in this mode: they configure the native web server and are not carried over.
+Do not require a client certificate on the Ruler's HTTP listener: the Operator's rule reloader does not send one.
+Use Secret references for web TLS certificate and key material so the Operator can mount them in both containers.
+The chart cannot add file mounts to the Operator's reloader. `ruler.extraVolumeMounts` mounts files only into the main container.
+For HTTPS, configure certificate trust for scrapers and for the Ingress or Gateway connection to the backend, separately from any TLS termination on the public endpoint.
+For gRPC TLS, mount the server certificate and key in the Ruler container and set `ruler.operator.spec.grpcServerTlsConfig.certFile` and `keyFile`.
+Configure Query with compatible gRPC credentials and trust separately from web TLS.
+
+For Query evaluation over HTTPS, set `ruler.queries` or `ruler.operator.spec.queryConfig`.
+Use an HTTPS URL for a TLS-enabled Query listener; the chart does not rewrite addresses you supply.
+Use an address that matches the Query server certificate and configure trust for that certificate; use `queryConfig` when the server requires client authentication.
+The chart does not infer an HTTPS evaluation endpoint.
+
+The chart's NetworkPolicies account for Operator Ruler Pod labels when allowing Ruler to query the chart's Query and when allowing Query to reach the Ruler.
+If you override identity labels on Query, Query Frontend or Ruler, check the peer selectors in restrictive policies against the destination or source Pods.
+Traffic from Query to Ruler also needs egress from Query. If Query's NetworkPolicy is enabled and `query.networkPolicy.allowExternalEgress` is `false`, use `query.networkPolicy.extraEgress` to allow gRPC traffic to the Ruler Pods selected by the chart Service.
+If the Ruler queries the chart's Query Frontend and that policy has `queryFrontend.networkPolicy.allowExternal: false`, use `queryFrontend.networkPolicy.extraIngress` to allow HTTP from the Ruler Pods.
+If `allowExternal` or `allowExternalEgress` is off, check your own rules for traffic from Gateway, Ingress or Prometheus Pods and to external Query, Alertmanager, object storage or remote-write destinations.
+
+## Additional Operator settings and unsupported native settings
+
+`ruler.operator.spec` accepts only the additional [ThanosRuler fields](https://prometheus-operator.dev/docs/api-reference/api/#monitoring.coreos.com/v1.ThanosRulerSpec) listed in `values.yaml`.
+Use the chart's shared values for settings such as replicas, resources, storage and Alertmanager.
+The chart rejects unsupported keys and does not evaluate template expressions in this map.
+Each parameter is listed separately in `values.yaml`. A `null` value leaves the field unset, except `version`, which uses the chart's app version.
+
+The chart rejects active native-only settings such as `config`, `existingConfigmap`, a changed `ruleFile`, `command`, `args`, `extraFlags`, `dataPath`, `autoscaling.enabled`, `externalAutoscaler`, a nonzero rolling update partition, and nondefault container ports, replica label or revision history limit.
+An existing Ruler claim, native PVC retention and `volumePermissions.enabled` are not supported when `ruler.persistence.enabled` is on.
+`listenLocal: true` is incompatible with the chart's HTTP Service.
+Helm cannot tell whether an unchanged default was explicitly set, so checks apply to the effective values.
+
+## Switching an existing Ruler
+
+Treat a backend switch as replacing the workload, not upgrading the same StatefulSet.
+The new Pods, claims, data paths, rule files and replica labels differ.
+The shared Service names do not preserve in-memory rule or alert state, move data, or guarantee continuous evaluation during the switch.
+Plan for data retention and an interruption or a rehearsed handoff, and make sure two Rulers do not inadvertently evaluate the same alerting rules during the transition.
+
+Before switching, render the complete release values and check the rules selected by the CR, the image and its availability, and any Alertmanager, remote-write and storage configuration.
+On a canary, verify populated EndpointSlices, ready Pods, working scrapes and Rules API results, rule updates without a manual reload, actual evaluation, alert delivery, and remote-write samples if configured.
+Check retained data and rehearse rollback separately.
+A successful Helm render or upgrade alone does not verify any of these runtime results.
