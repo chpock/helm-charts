@@ -11,6 +11,7 @@ Modified for the downstream Operator-managed Ruler mode.
 {{- $https := .Values.https.enabled }}
 {{- if $operator }}
   {{- $spec := default dict .Values.ruler.operator.spec }}
+  {{- include "thanos.ruler.operator.validateWebTypes" $spec.web }}
   {{- $https = not (empty (default dict $spec.web).tlsConfig) }}
   {{- if and (hasKey $extra "scheme") (ne $extra.scheme (ternary "https" "http" $https)) }}
     {{- fail (printf "metrics.serviceMonitor.extraParameters.scheme must be %s for the Operator Ruler web configuration" (ternary "https" "http" $https)) }}

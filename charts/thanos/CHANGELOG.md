@@ -43,6 +43,8 @@
 - Reject blank, non-string or repeated `ruler.queries` entries in both Ruler modes when the chart generates the Query endpoints.
   Remove an entry that repeats the automatic Query endpoint, or disable `ruler.dnsDiscovery.enabled` to keep only the explicit entry.
   Quote an endpoint that YAML would otherwise read as a different type.
+- Reject non-mapping `ruler.operator.spec.web` and `ruler.operator.spec.web.tlsConfig` values with a Helm error that names the setting when Operator-managed Ruler is enabled.
+  Omitted and null settings remain optional, and empty mappings remain accepted.
 
 ## 18.0.0
 

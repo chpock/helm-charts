@@ -1152,6 +1152,74 @@ class RulerRenderContracts(unittest.TestCase):
         spec = render({"ruler": operator({"version": None})})[RULER]["spec"]
         self.assertEqual(spec["version"], "0.39.2")
 
+    def test_operator_web_types_report_the_invalid_value_path(self):
+        marker = "not-a-web-config"
+        invalid = (marker, [marker], False, 0, "", [])
+        for alert_config, monitor in ((False, False), (True, False), (True, True)):
+            alerts = ({"alertmanagers": [], "alertmanagersConfig": {"alertmanagers": [
+                {"static_configs": ["alerts:9093"]},
+            ]}} if alert_config else {})
+            metrics = {"enabled": monitor, "serviceMonitor": {"enabled": monitor}}
+            for value in invalid:
+                for path, web in (("web", value), ("web.tlsConfig", {"tlsConfig": value})):
+                    with self.subTest(alert_config=alert_config, monitor=monitor, path=path, value=value):
+                        result = helm({"ruler": operator({"web": web}, **alerts), "metrics": metrics})
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn(f"ruler.operator.spec.{path} must be a mapping", result.stderr)
+                        self.assertNotIn("can't evaluate field", result.stderr)
+                        self.assertNotIn(marker, result.stderr)
+
+    def test_operator_web_type_error_precedes_service_monitor_scheme_check(self):
+        for tls, scheme in (("invalid", "http"), (False, "https")):
+            with self.subTest(tls=tls, scheme=scheme):
+                result = helm({
+                    "ruler": operator({"web": {"tlsConfig": tls}}, alertmanagers=[],
+                                      alertmanagersConfig={"alertmanagers": [{"static_configs": ["alerts:9093"]}]}),
+                    "metrics": {"enabled": True, "serviceMonitor": {"enabled": True,
+                                "extraParameters": {"scheme": scheme}}},
+                })
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("ruler.operator.spec.web.tlsConfig must be a mapping", result.stderr)
+                self.assertNotIn("metrics.serviceMonitor.extraParameters.scheme", result.stderr)
+
+
+    def test_operator_web_preserves_optional_mappings_and_listener_scheme(self):
+        tls = {"cert": {"secret": {"name": "cert", "key": "tls.crt"}},
+               "keySecret": {"name": "cert", "key": "tls.key"}}
+        metrics = {"enabled": True, "serviceMonitor": {"enabled": True}}
+        for fields, scheme in (
+            ({}, "http"), ({"web": None}, "http"), ({"web": {}}, "http"),
+            ({"web": {"httpConfig": {"http2": False}}}, "http"),
+            ({"web": {"tlsConfig": None}}, "http"), ({"web": {"tlsConfig": {}}}, "http"),
+            ({"web": {"tlsConfig": tls}}, "https"),
+        ):
+            with self.subTest(fields=fields):
+                docs = render({"ruler": operator(fields), "metrics": metrics})
+                spec = docs[RULER]["spec"]
+                if fields.get("web") is None:
+                    self.assertNotIn("web", spec)
+                else:
+                    self.assertEqual(spec["web"], fields["web"])
+                main = next(c for c in spec["containers"] if c["name"] == "thanos-ruler")
+                self.assertEqual(main["readinessProbe"]["httpGet"]["scheme"], scheme.upper())
+                monitor = docs["ServiceMonitor", NAME]["spec"]["endpoints"][0]
+                self.assertEqual(monitor.get("scheme", "http"), scheme)
+
+    def test_operator_web_types_are_ignored_without_an_operator_ruler(self):
+        metrics = {"enabled": True, "serviceMonitor": {"enabled": True}}
+        for mode, native, enabled in (("native", True, True), ("disabled", False, False)):
+            for web in ("invalid", {"tlsConfig": "invalid"}):
+                with self.subTest(mode=mode, web=web):
+                    ruler = operator({"web": web}, enabled=enabled)
+                    if native:
+                        ruler["config"] = "groups: []"
+                        ruler["operator"]["enabled"] = False
+                    docs = render({"ruler": ruler, "metrics": metrics})
+                    self.assertNotIn(RULER, docs)
+                    self.assertEqual(("StatefulSet", NAME) in docs, native)
+                    self.assertEqual(("ServiceMonitor", NAME) in docs, native)
+
+
     def test_tls_query_requires_explicit_address_and_operator_web_configuration(self):
         tls = {"enabled": True, "existingSecret": "query-certs"}
         web = {"tlsConfig": {"cert": {"secret": {"name": "cert", "key": "tls.crt"}},

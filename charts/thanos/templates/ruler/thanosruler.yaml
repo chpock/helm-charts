@@ -8,6 +8,7 @@
 {{- $ruler := .Values.ruler -}}
 {{- include "thanos.ruler.operator.validateSpecFields" $ruler.operator.spec -}}
 {{- $extensions := default dict $ruler.operator.spec -}}
+{{- include "thanos.ruler.operator.validateWebTypes" $extensions.web -}}
 {{- $version := default .Chart.AppVersion $extensions.version -}}
 {{- $semver := semver $version }}
 apiVersion: monitoring.coreos.com/v1

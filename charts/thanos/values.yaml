@@ -3741,6 +3741,7 @@ ruler:
       ##
       queryConfig: null
       ## @param ruler.operator.spec.web [object,nullable] Operator web server settings. Set web.tlsConfig for TLS; the chart's https settings do not configure this server.
+      ## If set to a non-null value, web.tlsConfig must also be a YAML mapping.
       ##
       web: null
       ## @param ruler.operator.spec.grpcServerTlsConfig [object,nullable] gRPC TLS settings. Mount the certificate and key in the Ruler container and set certFile and keyFile.

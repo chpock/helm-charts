@@ -782,6 +782,17 @@ thanos: ruler Query configuration
 {{- end -}}
 {{- end -}}
 
+{{/* Validate the optional Operator web settings before reading their nested fields. */}}
+{{- define "thanos.ruler.operator.validateWebTypes" -}}
+{{- if kindIs "map" . -}}
+  {{- if not (or (kindIs "invalid" .tlsConfig) (kindIs "map" .tlsConfig)) -}}
+    {{- fail "ruler.operator.spec.web.tlsConfig must be a mapping" -}}
+  {{- end -}}
+{{- else if not (kindIs "invalid" .) -}}
+  {{- fail "ruler.operator.spec.web must be a mapping" -}}
+{{- end -}}
+{{- end -}}
+
 {{/* Validate Operator settings against shared values and the selected Thanos version. */}}
 {{- define "thanos.ruler.operator.validateSettings" -}}
 {{- $values := .context.Values -}}
