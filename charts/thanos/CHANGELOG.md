@@ -47,6 +47,8 @@
   Omitted and null settings remain optional, and empty mappings remain accepted.
 - Correct the missing object storage configuration error to list only `objstoreConfig` and `existingObjstoreSecret`.
   The chart does not automatically load `files/conf/objstore.yml`.
+- Correct the missing rules configuration error for file-based Ruler to list only `ruler.config` and `ruler.existingConfigmap`.
+  The chart does not automatically load `files/conf/ruler.yml`.
 
 ## 18.0.0
 

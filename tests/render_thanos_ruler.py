@@ -103,6 +103,15 @@ class RulerRenderContracts(unittest.TestCase):
                 self.assertIn("'existingObjstoreSecret'", result.stderr)
                 self.assertNotIn("files/conf/", result.stderr)
 
+    def test_native_ruler_missing_rules_lists_supported_settings(self):
+        result = helm({"ruler": {"enabled": True, "alertmanagers": ["http://alerts:9093"]}})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("thanos: ruler configuration", result.stderr)
+        self.assertIn("'ruler.config'", result.stderr)
+        self.assertIn("'ruler.existingConfigmap'", result.stderr)
+        self.assertNotIn("files/conf/", result.stderr)
+
+
     def test_both_backends_require_exactly_one_shared_alertmanager_source(self):
         config = {"alertmanagers": [{"static_configs": ["alerts:9093"]}]}
         backends = {

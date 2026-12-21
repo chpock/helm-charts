@@ -716,10 +716,9 @@ thanos: ruler alertmanagers
 {{- if and (include "thanos.ruler.native.enabled" .) (not (include "thanos.ruler.createConfigmap" .)) (not .Values.ruler.existingConfigmap) -}}
 thanos: ruler configuration
     When enabling Ruler component, you must provide a valid configuration.
-    There are three alternatives to provide it:
+    There are two alternatives to provide it:
       1) Provide it using the 'ruler.config' parameter
       2) Provide it using an existing Configmap and using the 'ruler.existingConfigmap' parameter
-      3) Put your ruler.yml under the 'files/conf/' directory
 {{- end -}}
 {{- end -}}
 
