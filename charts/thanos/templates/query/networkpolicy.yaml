@@ -87,6 +87,15 @@ spec:
               app.kubernetes.io/component: receive
               {{ end }}
     {{- end }}
+    {{- if and .Values.ruler.enabled .Values.query.dnsDiscovery.enabled }}
+    # Match the Ruler Pod's gRPC port, not the Service port number.
+    - ports:
+        - port: grpc
+          protocol: TCP
+      to:
+        - podSelector:
+            matchLabels: {{- include "thanos.ruler.selector" . | nindent 14 }}
+    {{- end }}
     {{- if .Values.query.networkPolicy.extraEgress }}
     {{- include "common.tplvalues.render" ( dict "value" .Values.query.networkPolicy.extraEgress "context" $ ) | nindent 4 }}
     {{- end }}

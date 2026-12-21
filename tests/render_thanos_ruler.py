@@ -18,10 +18,10 @@ NAME = "preview-thanos-ruler"
 RULER = ("ThanosRuler", NAME)
 
 
-def helm(values, *args, chart=CHART):
+def helm(values, *args, chart=CHART, release="preview"):
     values = {"existingObjstoreSecret": "storage", **values}
     return subprocess.run(
-        ["helm", "template", "preview", chart, "--namespace", "monitoring", *args, "-f", "-"],
+        ["helm", "template", release, chart, "--namespace", "monitoring", *args, "-f", "-"],
         cwd=ROOT, input=json.dumps(values), text=True, capture_output=True,
     )
 
@@ -638,6 +638,108 @@ class RulerRenderContracts(unittest.TestCase):
                     targets = {component for component, active in (("query", query), ("query-frontend", frontend))
                                if active}
                     self.assertEqual(peers & {"query", "query-frontend"}, targets)
+
+    def test_restricted_query_egress_allows_only_discovered_ruler_grpc(self):
+        query_name = "preview-thanos-query"
+        policy_key = "NetworkPolicy", query_name
+        instance = "app.kubernetes.io/instance"
+        extra = {"ports": [{"port": 8443}], "to": [{"ipBlock": {"cidr": "192.0.2.0/24"}}]}
+
+        def ruler_identity(docs, name, managed):
+            if managed:
+                cr = docs["ThanosRuler", name]
+                # Prometheus Operator assigns these two labels to the generated Pods.
+                selector = {"app.kubernetes.io/name": "thanos-ruler", "thanos-ruler": cr["metadata"]["name"]}
+                labels = {**cr["spec"].get("podMetadata", {}).get("labels", {}), **selector}
+                return selector, labels
+            sts = docs["StatefulSet", name]["spec"]
+            return sts["selector"]["matchLabels"], sts["template"]["metadata"]["labels"]
+
+        for managed in (False, True):
+            ruler = operator() if managed else {
+                "enabled": True, "config": "groups: []", "alertmanagers": ["http://alerts:9093"],
+            }
+            foreign = parse(helm({"namespaceOverride": "observability", "ruler": {
+                **ruler, "podLabels": {"team": "rules"},
+            }}, release="another"))
+            _, other_labels = ruler_identity(foreign, "another-thanos-ruler", managed)
+            for headless in (False, True):
+                for custom in (False, True):
+                    with self.subTest(operator=managed, headless=headless, custom=custom):
+                        service = {"additionalHeadless": headless}
+                        if custom:
+                            override = {"team": "rules"}
+                            if managed:
+                                override["thanos-ruler"] = NAME
+                            service = {**service, "ports": {"http": 29090, "grpc": 10902},
+                                       "labelSelectorsOverride": override}
+                        ruler_values = {**ruler, "service": service, "networkPolicy": {"enabled": not custom}}
+                        if custom:
+                            ruler_values["podLabels"] = {"team": "rules"}
+                            if not managed:
+                                ruler_values["podLabels"][instance] = "custom-ruler"
+                                ruler_values["containerPorts"] = {"grpc": 19001}
+                        query = {"podLabels": {instance: "query-only"} if custom else {},
+                                 "networkPolicy": {"allowExternalEgress": False, "extraEgress": [extra]}}
+                        values = {"namespaceOverride": "observability", "ruler": ruler_values}
+                        docs = render({**values, "query": query})
+                        manual = render({**values, "query": {**query, "dnsDiscovery": {"enabled": False},
+                                                           "stores": ["external-ruler:10901"]}})
+
+                        service_name = NAME + ("-headless" if headless else "")
+                        destination = docs["Service", service_name]
+                        namespace = destination["metadata"]["namespace"]
+                        selector, labels = ruler_identity(docs, NAME, managed)
+                        self.assertTrue(all(labels.get(k) == v for k, v in destination["spec"]["selector"].items()))
+                        service_port = next(p for p in destination["spec"]["ports"] if p["name"] == "grpc")
+                        self.assertEqual(service_port["targetPort"], "grpc")
+                        if not managed:
+                            pod = docs["StatefulSet", NAME]["spec"]["template"]["spec"]
+                            grpc = next(p for p in pod["containers"][0]["ports"] if p["name"] == "grpc")
+                            self.assertEqual(grpc["containerPort"], 19001 if custom else 10901)
+
+                        deployment = docs["Deployment", query_name]
+                        args = deployment["spec"]["template"]["spec"]["containers"][0]["args"]
+                        self.assertIn(f"--endpoint=dnssrv+_grpc._tcp.{service_name}.{namespace}.svc.cluster.local", args)
+                        self.assertEqual(docs[policy_key]["metadata"]["namespace"], namespace)
+                        only_chart_egress = manual[policy_key]["spec"]["egress"]
+                        egress = docs[policy_key]["spec"]["egress"]
+                        added = [rule for rule in egress if rule not in only_chart_egress]
+                        self.assertEqual(len(added), 1, "automatic discovery needs one Ruler egress rule")
+                        rule = added[0]
+                        self.assertEqual([r for r in egress if r is not rule], only_chart_egress)
+                        self.assertIn(extra, only_chart_egress)
+                        self.assertEqual(docs[policy_key]["spec"]["ingress"], manual[policy_key]["spec"]["ingress"])
+                        self.assertEqual([(p["port"], p.get("protocol", "TCP")) for p in rule["ports"]],
+                                         [(service_port["targetPort"], "TCP")])
+                        self.assertEqual(rule["to"], [{"podSelector": {"matchLabels": selector}}])
+                        self.assertTrue(all(labels.get(k) == v for k, v in selector.items()))
+                        query_labels = deployment["spec"]["template"]["metadata"]["labels"]
+                        for unrelated in (other_labels, query_labels):
+                            self.assertFalse(all(unrelated.get(k) == v for k, v in selector.items()))
+
+    def test_query_ruler_egress_respects_policy_and_ruler_switches(self):
+        policy = "NetworkPolicy", "preview-thanos-query"
+        restrictive = {"networkPolicy": {"allowExternalEgress": False}}
+        without_ruler = render({"query": restrictive})[policy]["spec"]["egress"]
+        for ruler in (operator(), {"enabled": True, "config": "groups: []", "alertmanagers": ["http://alerts:9093"]}):
+            for case, query in (
+                ("query disabled", {**restrictive, "enabled": False}),
+                ("policy disabled", {"networkPolicy": {"enabled": False, "allowExternalEgress": False}}),
+                ("allow all", {"networkPolicy": {"allowExternalEgress": True}}),
+                ("manual discovery", {**restrictive, "dnsDiscovery": {"enabled": False},
+                                      "stores": ["external-ruler:10901"]}),
+                ("ruler disabled", restrictive),
+            ):
+                with self.subTest(operator="operator" in ruler, case=case):
+                    docs = render({"query": query, "ruler": {**ruler, "enabled": case != "ruler disabled",
+                                                            "queries": ["http://external-query:9090"]}})
+                    if case in ("query disabled", "policy disabled"):
+                        self.assertNotIn(policy, docs)
+                    else:
+                        expected = [{}] if case == "allow all" else without_ruler
+                        self.assertEqual(docs[policy]["spec"]["egress"], expected)
+
 
     def test_incompatible_native_inputs_fail_with_value_path(self):
         for path, values in [

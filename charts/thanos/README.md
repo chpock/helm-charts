@@ -31,6 +31,8 @@ Set `ruler.enabled: true` to enable the file-based Ruler.
 Also set `ruler.operator.enabled: true` to load rules from `PrometheusRule` objects instead.
 Both modes use the chart's client Service, object storage and Alertmanager settings.
 Both modes name the Pod ports `http` and `grpc`.
+When Query restricts egress, automatic Ruler discovery adds a rule for the Ruler Pods' `grpc` port in either mode.
+See [Network policies](docs/operator-ruler.md#network-policies) for limits on this allowance.
 
 Install Prometheus Operator and the required CRDs first.
 Changes to Operator web or remote write settings roll the Ruler Pods by default. With `OnDelete`, replace the Pods manually.

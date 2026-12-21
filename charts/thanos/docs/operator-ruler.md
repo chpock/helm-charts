@@ -174,11 +174,21 @@ Use an HTTPS URL for a TLS-enabled Query listener; the chart does not rewrite ad
 Use an address that matches the Query server certificate and configure trust for that certificate; use `queryConfig` when the server requires client authentication.
 The chart does not infer an HTTPS evaluation endpoint.
 
+### Network policies
+
 The chart's NetworkPolicies account for Operator Ruler Pod labels when allowing Ruler to query the chart's Query and when allowing Query to reach the Ruler.
 In both Ruler backends, restricted Ruler egress selects Query and Query Frontend using the name and instance labels of the destination Pods.
 If you use Helm template expressions for these labels, use values that resolve identically in the Pod templates, Services, and NetworkPolicies that share those labels.
 If you override identity labels on Query, Query Frontend or Ruler, check the peer selectors in restrictive policies against the destination or source Pods.
-Traffic from Query to Ruler also needs egress from Query. If Query's NetworkPolicy is enabled and `query.networkPolicy.allowExternalEgress` is `false`, use `query.networkPolicy.extraEgress` to allow gRPC traffic to the Ruler Pods selected by the chart Service.
+
+If Query's NetworkPolicy is enabled with `query.networkPolicy.allowExternalEgress: false`, automatic Ruler discovery adds an egress rule for TCP on the named `grpc` port of this release's Ruler Pods.
+This applies with either the main or the additional headless Service.
+The chart does not add a separate allowance for the Service port number.
+The rule does not follow a main Service selector override to other backends or infer destinations from manually configured Query endpoints.
+For those destinations, specify the required rules with `query.networkPolicy.extraEgress`.
+The Ruler's ingress policy must still allow the connection.
+Check the main Service path on your cluster's network plugin if its published port differs from the Ruler Pod port.
+
 If the Ruler queries the chart's Query Frontend and that policy has `queryFrontend.networkPolicy.allowExternal: false`, use `queryFrontend.networkPolicy.extraIngress` to allow HTTP from the Ruler Pods.
 If `allowExternal` or `allowExternalEgress` is off, check your own rules for traffic from Gateway, Ingress or Prometheus Pods and to external Query, Alertmanager, object storage or remote-write destinations.
 
