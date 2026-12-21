@@ -5550,6 +5550,8 @@ metrics:
     ## @param metrics.serviceMonitor.extraParameters Any extra parameter to be added to the endpoint configured in the ServiceMonitor
     ## (e.g. tlsConfig for further customization of the HTTPS behavior)
     ## The chart sets the 'scheme' to 'https' for chart-managed workloads when 'https.enabled' is true.
+    ## For Ruler, explicit endpoint fields replace the generated values for the same keys, including lists.
+    ## In Operator mode, an explicit scheme must match ruler.operator.spec.web.tlsConfig.
     ## Set extraParameters for credentials or CA trust when scraping an Operator Ruler with web TLS.
     ## ref: https://github.com/prometheus-operator/prometheus-operator/blob/main/Documentation/api.md#monitoring.coreos.com/v1.Endpoint
     ##

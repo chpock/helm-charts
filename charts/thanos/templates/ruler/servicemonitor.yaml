@@ -6,11 +6,12 @@ Modified for the downstream Operator-managed Ruler mode.
 
 {{- if and .Values.ruler.enabled .Values.metrics.enabled .Values.metrics.serviceMonitor.enabled }}
 {{- $operator := include "thanos.ruler.operator.enabled" . }}
+{{- $monitor := .Values.metrics.serviceMonitor }}
+{{- $extra := default dict $monitor.extraParameters }}
 {{- $https := .Values.https.enabled }}
 {{- if $operator }}
   {{- $spec := default dict .Values.ruler.operator.spec }}
   {{- $https = not (empty (default dict $spec.web).tlsConfig) }}
-  {{- $extra := default dict .Values.metrics.serviceMonitor.extraParameters }}
   {{- if and (hasKey $extra "scheme") (ne $extra.scheme (ternary "https" "http" $https)) }}
     {{- fail (printf "metrics.serviceMonitor.extraParameters.scheme must be %s for the Operator Ruler web configuration" (ternary "https" "http" $https)) }}
   {{- end }}
@@ -29,26 +30,19 @@ spec:
   {{- if .Values.metrics.serviceMonitor.jobLabel }}
   jobLabel: {{ .Values.metrics.serviceMonitor.jobLabel }}
   {{- end }}
-  endpoints:
-    - port: http
-      {{- if .Values.metrics.serviceMonitor.interval }}
-      interval: {{ .Values.metrics.serviceMonitor.interval }}
-      {{- end }}
-      {{- if .Values.metrics.serviceMonitor.scrapeTimeout }}
-      scrapeTimeout: {{ .Values.metrics.serviceMonitor.scrapeTimeout }}
-      {{- end }}
-      {{- if .Values.metrics.serviceMonitor.metricRelabelings }}
-      metricRelabelings: {{ toYaml .Values.metrics.serviceMonitor.metricRelabelings | nindent 8 }}
-      {{- end }}
-      {{- if .Values.metrics.serviceMonitor.relabelings }}
-      relabelings: {{ toYaml .Values.metrics.serviceMonitor.relabelings | nindent 8 }}
-      {{- end }}
-      {{- if $https }}
-      scheme: https
-      {{- end }}
-      {{- if .Values.metrics.serviceMonitor.extraParameters }}
-      {{- toYaml .Values.metrics.serviceMonitor.extraParameters | nindent 6 }}
-      {{- end }}
+  {{- $endpoint := dict "port" "http" }}
+  {{- range $field := list "interval" "scrapeTimeout" "metricRelabelings" "relabelings" }}
+    {{- with get $monitor $field }}
+      {{- $_ := set $endpoint $field . }}
+    {{- end }}
+  {{- end }}
+  {{- if $https }}
+    {{- $_ := set $endpoint "scheme" "https" }}
+  {{- end }}
+  {{- range $key, $value := $extra }}
+    {{- $_ := set $endpoint $key $value }}
+  {{- end }}
+  endpoints: {{- toYaml (list $endpoint) | nindent 4 }}
   namespaceSelector:
     matchNames:
       - {{ include "common.names.namespace" . | quote }}

@@ -160,12 +160,14 @@ The default selector does not depend on the Service's name and instance labels (
 If you set `metrics.serviceMonitor.selector`, the Service must still match your explicit filters.
 Do not copy the reserved marker to other Services. To scrape another Service, create a separate ServiceMonitor.
 
-The monitor uses the Service's `http` port.
+The monitor uses the Service's `http` port by default. To scrape a different named port on that Service, set `metrics.serviceMonitor.extraParameters.port`.
 Prometheus scrapes `/metrics` by default, even if `spec.routePrefix` changes the UI's route.
 Set `metrics.serviceMonitor.extraParameters.path` to scrape a different path.
 Use `metrics.serviceMonitor.extraParameters` for other scrape settings such as TLS trust.
-Do not repeat an endpoint field already set by the chart; that can produce duplicate YAML keys.
-The port and scheme must match the Ruler Service and web listener.
+In both Ruler modes, an explicit field in `metrics.serviceMonitor.extraParameters` replaces the generated field of the same name.
+For example, `relabelings: []` clears the generated list.
+Set `scheme` to match the listener if you supply custom web configuration for native Ruler.
+For Operator-managed Ruler, an explicit `scheme` must agree with `ruler.operator.spec.web.tlsConfig`.
 Install the Gateway API CRDs if using HTTPRoute.
 
 The chart's shared `https.enabled` setting does not configure the Operator Ruler's web server.

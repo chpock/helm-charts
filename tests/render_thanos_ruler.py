@@ -43,7 +43,7 @@ def parse(result):
     return resources
 
 
-def label_mapping(result, kind, name, path):
+def unique_yaml(result, kind, name, path):
     expression = f'select(.kind == "{kind}" and .metadata.name == "{name}") | {path}'
     raw = subprocess.check_output(["yq", "-o=json", "-I=0", expression, "-"], input=result.stdout, text=True)
 
@@ -545,7 +545,7 @@ class RulerRenderContracts(unittest.TestCase):
                         }
                     for target, labels in expected.items():
                         with self.subTest(mapping=target):
-                            actual = label_mapping(result, *target)
+                            actual = unique_yaml(result, *target)
                             for key, value in labels.items():
                                 if value is None:
                                     self.assertNotIn(key, actual)
@@ -609,11 +609,62 @@ class RulerRenderContracts(unittest.TestCase):
                                "metrics": {"enabled": True, "serviceMonitor": {"enabled": True}}})
                 docs = parse(result)
                 main_labels = docs["Service", NAME]["metadata"]["labels"]
-                query_labels = label_mapping(result, "Service", "preview-thanos-query", ".metadata.labels")
+                query_labels = unique_yaml(result, "Service", "preview-thanos-query", ".metadata.labels")
                 self.assertEqual(query_labels[marker], NAME)
                 filters = docs["ServiceMonitor", NAME]["spec"]["selector"]["matchLabels"]
                 self.assertTrue(all(main_labels.get(k) == v for k, v in filters.items()))
                 self.assertFalse(all(query_labels.get(k) == v for k, v in filters.items()))
+
+    def test_ruler_monitor_endpoint_applies_each_extra_field_once(self):
+        web = {"tlsConfig": {"cert": {"secret": {"name": "cert", "key": "tls.crt"}},
+                             "keySecret": {"name": "cert", "key": "tls.key"}}}
+        native = {"enabled": True, "config": "groups: []", "alertmanagers": ["http://alerts:9093"]}
+        port = "sidecar-metrics"
+        extras = {"port": port, "targetPort": 19101, "scheme": "https", "path": "/custom/metrics",
+                  "interval": "45s", "scrapeTimeout": "12s", "tlsConfig": {"serverName": "metrics.example"},
+                  "metricRelabelings": [], "relabelings": [{"targetLabel": "extra"}], "honorLabels": False}
+        for mode, ruler, https in (("native", native, {"enabled": True, "existingSecret": "cert"}),
+                                   ("operator", operator({"web": web}), {})):
+            with self.subTest(mode=mode):
+                result = helm({"query": {"enabled": False}, "queryFrontend": {"enabled": False}, "https": https,
+                               "ruler": {**ruler, "queries": ["http://query:9090"], "service": {
+                                   "extraPorts": [{"name": port, "port": 19100, "targetPort": port}]},
+                                   "sidecars": [{"name": "exporter", "image": "example.invalid/exporter:1",
+                                                 "ports": [{"name": port, "containerPort": 19100}]}]},
+                               "metrics": {"enabled": True, "serviceMonitor": {
+                                   "enabled": True, "interval": "30s", "scrapeTimeout": "10s",
+                                   "metricRelabelings": [{"targetLabel": "base_metric"}],
+                                   "relabelings": [{"targetLabel": "base_target"}], "extraParameters": extras}}})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(unique_yaml(result, "ServiceMonitor", NAME, ".spec.endpoints"), [extras])
+                service = parse(result)["Service", NAME]
+                self.assertIn(port, {p["name"] for p in service["spec"]["ports"]})
+
+    def test_ruler_monitor_endpoint_defaults_and_native_scheme_overrides(self):
+        native = {"enabled": True, "config": "groups: []", "alertmanagers": ["http://alerts:9093"]}
+        tls = {"enabled": True, "existingSecret": "cert"}
+        monitor = {"enabled": True, "interval": "30s", "scrapeTimeout": "10s",
+                   "metricRelabelings": [{"targetLabel": "base_metric"}],
+                   "relabelings": [{"targetLabel": "base_target"}]}
+        expected = {"port": "http", **{k: v for k, v in monitor.items() if k != "enabled"}}
+        for case, ruler, web, extras, scheme in (
+            ("native default", native, {}, {}, {}),
+            ("native default TLS", native, {"https": tls}, {}, {"scheme": "https"}),
+            ("operator default", operator(), {}, {}, {}),
+            ("operator explicit HTTP", operator(), {}, {"scheme": "http"}, {"scheme": "http"}),
+            ("native external TLS", native, {"existingHttpConfigSecret": "custom-web"},
+             {"scheme": "https"}, {"scheme": "https"}),
+            ("native custom HTTP", native, {"https": tls,
+                                            "httpConfig": {"http_server_config": {"headers": {"X-Test": "custom"}}}},
+             {"scheme": "http"}, {"scheme": "http"}),
+        ):
+            with self.subTest(case=case):
+                result = helm({**web, "query": {"enabled": False}, "queryFrontend": {"enabled": False},
+                               "ruler": {**ruler, "queries": ["http://query:9090"]},
+                               "metrics": {"enabled": True, "serviceMonitor": {**monitor, "extraParameters": extras}}})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(unique_yaml(result, "ServiceMonitor", NAME, ".spec.endpoints"),
+                                 [{**expected, **scheme}])
 
     def test_ruler_monitor_selector_accepts_a_templated_mapping(self):
         selector = 'app.kubernetes.io/instance: "{{ .Release.Name }}-custom"\nError: keep\n'
@@ -624,7 +675,7 @@ class RulerRenderContracts(unittest.TestCase):
                     "enabled": True, "selector": selector,
                 }}})
                 self.assertEqual(result.returncode, 0, result.stderr)
-                labels = label_mapping(result, "ServiceMonitor", NAME, ".spec.selector.matchLabels")
+                labels = unique_yaml(result, "ServiceMonitor", NAME, ".spec.selector.matchLabels")
                 self.assertEqual(labels["app.kubernetes.io/instance"], "preview-custom")
                 self.assertEqual(labels["Error"], "keep")
                 self.assertEqual(labels["prometheus-operator/monitor"], "true")
@@ -639,12 +690,12 @@ class RulerRenderContracts(unittest.TestCase):
                 return helm({**values, "ruler": {**ruler, "queries": ["http://query:9090"]},
                              "metrics": {"enabled": True, "serviceMonitor": {"enabled": True, "selector": selector}}})
 
-            default = label_mapping(render_selector({}), *target)
+            default = unique_yaml(render_selector({}), *target)
             for selector in ('{{ "" }}', "# comment\n", "{{ `null` }}", "{}"):
                 with self.subTest(operator="operator" in ruler, selector=selector):
                     result = render_selector(selector)
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(label_mapping(result, *target), default)
+                    self.assertEqual(unique_yaml(result, *target), default)
             for selector in ("---", "---\n{}", "Error: keep\n...", "Error: keep\n---\nother: keep",
                              "label: [", "not-a-map", '""', False, 0, [], "false", "0", "[]"):
                 with self.subTest(operator="operator" in ruler, selector=selector):

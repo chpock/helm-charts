@@ -33,6 +33,8 @@
   Ruler selector templates must return a label mapping without YAML document markers. A null or empty result keeps the default selector.
 - Select the main Ruler Service for scraping in either backend even when its standard name or instance label is customized.
   The chart now reserves `chpock.github.io/ruler-monitor` in both modes to distinguish the main Service from the additional headless Service. Use a separate ServiceMonitor to scrape other Services.
+- Render each Ruler ServiceMonitor endpoint field once in either backend. Explicit fields in `metrics.serviceMonitor.extraParameters` replace generated values, including lists.
+  An explicit metrics port on the main Service remains supported, and the Operator backend still checks that the scrape scheme matches its web listener.
 
 ## 18.0.0
 
