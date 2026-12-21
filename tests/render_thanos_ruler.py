@@ -99,6 +99,9 @@ class RulerRenderContracts(unittest.TestCase):
                 result = helm({"ruler": ruler, "existingObjstoreSecret": ""})
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("thanos: objstore configuration", result.stderr)
+                self.assertIn("'objstoreConfig'", result.stderr)
+                self.assertIn("'existingObjstoreSecret'", result.stderr)
+                self.assertNotIn("files/conf/", result.stderr)
 
     def test_both_backends_require_exactly_one_shared_alertmanager_source(self):
         config = {"alertmanagers": [{"static_configs": ["alerts:9093"]}]}

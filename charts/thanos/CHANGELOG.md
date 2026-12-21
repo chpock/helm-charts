@@ -45,6 +45,8 @@
   Quote an endpoint that YAML would otherwise read as a different type.
 - Reject non-mapping `ruler.operator.spec.web` and `ruler.operator.spec.web.tlsConfig` values with a Helm error that names the setting when Operator-managed Ruler is enabled.
   Omitted and null settings remain optional, and empty mappings remain accepted.
+- Correct the missing object storage configuration error to list only `objstoreConfig` and `existingObjstoreSecret`.
+  The chart does not automatically load `files/conf/objstore.yml`.
 
 ## 18.0.0
 

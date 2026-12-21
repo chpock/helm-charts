@@ -671,10 +671,9 @@ Compile all warnings into a single message, and call fail.
 thanos: objstore configuration
     When enabling Bucket Web, Compactor, Ruler or Store component,
     you must provide a valid objstore configuration.
-    There are three alternatives to provide it:
+    There are two alternatives to provide it:
       1) Provide it using the 'objstoreConfig' parameter
       2) Provide it using an existing Secret and using the 'existingObjstoreSecret' parameter
-      3) Put your objstore.yml under the 'files/conf/' directory
 {{- end -}}
 
 {{- end -}}
