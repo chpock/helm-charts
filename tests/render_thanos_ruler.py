@@ -1213,5 +1213,45 @@ class ClientLabelRenderContracts(unittest.TestCase):
                 self.assertEqual(self.client_selectors(policy), [])
 
 
+class RulerIngressRenderContracts(unittest.TestCase):
+    def test_generated_ingress_rules_target_the_rendered_ruler_service(self):
+        main_host, extra_host = "ruler.example.test", "extra-ruler.example.test"
+        manual_rule = {
+            "host": "manual.example.test",
+            "http": {"paths": [{"path": "/", "pathType": "Prefix", "backend": {
+                "service": {"name": "manual-service", "port": {"number": 8080}},
+            }}]},
+        }
+        ingress = {"enabled": True, "hostname": main_host, "extraHosts": [{"name": extra_host}],
+                   "extraRules": [manual_rule]}
+        for managed in (False, True):
+            for fullname in ("short", "a" * 57, "a" * 58, "a" * 62):
+                with self.subTest(managed=managed, fullname=fullname):
+                    ruler = operator() if managed else {
+                        "enabled": True, "config": "groups: []", "alertmanagers": ["http://alerts:9093"],
+                    }
+                    ruler.update(ingress=ingress, service={"ports": {"http": 18080}},
+                                 queries=["http://query.example.test:9090"])
+                    docs = render({"ruler": ruler, "fullnameOverride": fullname,
+                                   "query": {"enabled": False}, "queryFrontend": {"enabled": False}})
+                    service, = [doc for (kind, _), doc in docs.items() if kind == "Service"
+                                and doc["metadata"]["labels"].get("app.kubernetes.io/component") == "ruler"]
+                    route, = [doc for (kind, _), doc in docs.items() if kind == "Ingress"
+                              and doc["metadata"]["labels"].get("app.kubernetes.io/component") == "ruler"]
+                    self.assertEqual(route["metadata"]["namespace"], service["metadata"]["namespace"])
+                    port, = [p for p in service["spec"]["ports"] if p["port"] == 18080]
+                    rules = route["spec"]["rules"]
+                    self.assertCountEqual([r["host"] for r in rules], [main_host, extra_host, manual_rule["host"]])
+                    self.assertIn(manual_rule, rules)
+                    for rule in rules:
+                        if rule["host"] == manual_rule["host"]:
+                            continue
+                        with self.subTest(host=rule["host"]):
+                            path, = rule["http"]["paths"]
+                            self.assertEqual(path["backend"]["service"], {
+                                "name": service["metadata"]["name"], "port": {"name": port["name"]},
+                            })
+
+
 if __name__ == "__main__":
     unittest.main()

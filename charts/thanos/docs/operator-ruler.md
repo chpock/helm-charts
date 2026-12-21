@@ -143,9 +143,7 @@ The chart shortens long CR names so the Operator can append its rule-volume suff
 
 Query can discover the Ruler's gRPC endpoint for the Rules API using `query.dnsDiscovery.enabled`; it uses the additional headless Service when enabled.
 The SRV address uses the selected Service's namespace, including `namespaceOverride`.
-HTTPRoute points to the main client Service by its rendered name.
-Ingress uses the untruncated Service name for the main host and `extraHosts`.
-If the chart truncates the Service name, those Ingress rules reference a Service name that the chart does not create.
+HTTPRoute and the Ingress rules generated for the main host and `extraHosts` point to the main client Service by its rendered name.
 The default Operator-owned headless Service, `thanos-ruler-operated`, is not the chart's client endpoint and can select several Rulers in a namespace.
 The chart sets `ThanosRuler.spec.portName` to `http` instead of the Operator default `web`.
 Other `ThanosRuler` objects sharing this Service must also use `http` for the Service to resolve the HTTP port on all selected Pods.

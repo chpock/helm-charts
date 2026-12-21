@@ -24,6 +24,7 @@
 - Fix invalid client label keys in restrictive NetworkPolicies for long component names.
   For component names of 57 to 63 characters, add `thanos-client.chpock.github.io/<fullname>: "true"` to client Pods that rely on the label rule.
   Shorter names keep their existing keys. See [NetworkPolicy client labels](docs/network-policies.md) for the exact keys and downgrade limits.
+- Fix the Ruler Ingress backend for the main host and `extraHosts` when the chart shortens the Ruler Service name. This applies to both Ruler backends.
 
 ## 18.0.0
 
