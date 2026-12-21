@@ -368,6 +368,31 @@ Return the Thanos HTTPS and basic auth configuration secret.
 {{- end -}}
 {{- end -}}
 
+{{/* Validate the declared evaluation endpoints without changing the values passed to Thanos. */}}
+{{- define "thanos.ruler.validateQueries" -}}
+{{- if not (or (kindIs "invalid" .queries) (kindIs "slice" .queries)) -}}
+    {{- fail "ruler.queries must be a list of endpoint strings" -}}
+{{- end -}}
+{{- $seen := dict -}}
+{{- range $index, $address := .queries -}}
+    {{- if not (kindIs "string" $address) -}}
+        {{- fail (printf "ruler.queries[%d] must be an endpoint string" $index) -}}
+    {{- end -}}
+    {{- if not $.typesOnly -}}
+        {{- if not (trim $address) -}}
+            {{- fail (printf "ruler.queries[%d] must not be blank" $index) -}}
+        {{- end -}}
+        {{- if eq $address $.discovered -}}
+            {{- fail (printf "ruler.queries[%d] duplicates the automatic Query endpoint; remove the entry or set ruler.dnsDiscovery.enabled=false" $index) -}}
+        {{- end -}}
+        {{- if hasKey $seen $address -}}
+            {{- fail (printf "ruler.queries[%d] duplicates ruler.queries[%d]" $index (get $seen $address)) -}}
+        {{- end -}}
+        {{- $_ := set $seen $address $index -}}
+    {{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{/*
 Return the Thanos HTTPS and basic auth configuration secret.
 */}}

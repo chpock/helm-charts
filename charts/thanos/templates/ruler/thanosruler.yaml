@@ -109,23 +109,14 @@ spec:
     {{- else }}
     emptyDir: {}
     {{- end }}
-  {{- $endpoints := list }}
-  {{- if ne $ruler.queries nil }}
-    {{- if not (kindIs "slice" $ruler.queries) }}
-      {{- fail "ruler.queries must be a list of endpoint strings" }}
-    {{- end }}
-    {{- range $index, $endpoint := $ruler.queries }}
-      {{- if not (kindIs "string" $endpoint) }}
-        {{- fail (printf "ruler.queries contains a non-string entry at index %d" $index) }}
-      {{- end }}
-    {{- end }}
-    {{- $endpoints = $ruler.queries }}
+  {{- $discovered := include "thanos.ruler.queryDiscovery.endpoint" . }}
+  {{- $hasQueryConfig := ne $extensions.queryConfig nil }}
+  {{- include "thanos.ruler.validateQueries" (dict "queries" $ruler.queries "discovered" $discovered "typesOnly" $hasQueryConfig) }}
+  {{- $endpoints := $ruler.queries | default (list) }}
+  {{- if $discovered }}
+    {{- $endpoints = prepend $endpoints $discovered }}
   {{- end }}
-  {{- $endpoint := include "thanos.ruler.queryDiscovery.endpoint" . }}
-  {{- if $endpoint }}
-    {{- $endpoints = prepend $endpoints $endpoint }}
-  {{- end }}
-  {{- if ne $extensions.queryConfig nil }}
+  {{- if $hasQueryConfig }}
     {{- $ref := $extensions.queryConfig }}
     {{- if not (and (kindIs "map" $ref) (kindIs "string" $ref.name) (kindIs "string" $ref.key) (trim $ref.name) (trim $ref.key)) }}
       {{- fail "ruler.operator.spec.queryConfig requires a Secret name and key" }}

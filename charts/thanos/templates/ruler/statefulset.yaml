@@ -141,6 +141,8 @@ spec:
             {{- if .Values.ruler.args }}
             {{- include "common.tplvalues.render" (dict "value" .Values.ruler.args "context" $) | nindent 12 }}
             {{- else }}
+            {{- $discovered := include "thanos.ruler.queryDiscovery.endpoint" . }}
+            {{- include "thanos.ruler.validateQueries" (dict "queries" .Values.ruler.queries "discovered" $discovered) }}
             - rule
             - --log.level={{ .Values.ruler.logLevel }}
             - --log.format={{ .Values.ruler.logFormat }}
@@ -161,7 +163,7 @@ spec:
             {{- if .Values.ruler.alertmanagersConfig }}
             - --alertmanagers.config-file=/conf/alertmanagers/alertmanagers_config.yml
             {{- end }}
-            {{- with (include "thanos.ruler.queryDiscovery.endpoint" .) }}
+            {{- with $discovered }}
             - --query={{ . }}
             {{- end }}
             {{- with (include "thanos.ruler.queryURL" .) }}

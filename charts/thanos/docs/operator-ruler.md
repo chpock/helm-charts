@@ -195,6 +195,8 @@ It does not inspect custom configuration or infer an HTTPS endpoint.
 If you ran native Ruler with one of these settings and relied on automatic discovery, configure the evaluation endpoint before upgrading, even if the custom configuration still serves plain HTTP.
 
 Set `ruler.queries` to explicit URLs when the default client settings are sufficient.
+When the chart generates evaluation arguments, it rejects blank entries, non-string entries, exact repeats, and entries that repeat the automatic endpoint.
+The chart does not check addresses supplied through custom native arguments or loaded from a Secret.
 For HTTPS, use an address that matches the Query server certificate and make sure the client trusts its issuer.
 The chart does not rewrite explicit URLs.
 

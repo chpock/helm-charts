@@ -417,9 +417,13 @@ class RulerRenderContracts(unittest.TestCase):
         spec = render({"ruler": operator({"queryConfig": config}, dnsDiscovery=no_discovery)})[RULER]["spec"]
         self.assertEqual(spec["queryConfig"], config)
         self.assertNotIn("queryEndpoints", spec)
-        for shared in ({}, {"dnsDiscovery": no_discovery, "queries": ["https://query:9090"]}):
+        for shared in ({}, {"dnsDiscovery": no_discovery, "queries": ["https://query:9090"]},
+                       {"dnsDiscovery": no_discovery, "queries": [""]}):
             result = helm({"ruler": operator({"queryConfig": config}, **shared)})
             self.assertIn("cannot be combined", result.stderr)
+        result = helm({"ruler": operator({"queryConfig": config}, dnsDiscovery=no_discovery, queries=[9090])})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("ruler.queries[0] must be an endpoint string", result.stderr)
         result = helm({"ruler": operator({"queryConfig": {"name": "missing-key"}}, dnsDiscovery=no_discovery)})
         self.assertIn("ruler.operator.spec.queryConfig requires a Secret name and key", result.stderr)
 
@@ -457,12 +461,66 @@ class RulerRenderContracts(unittest.TestCase):
         self.assertEqual(spec["objectStorageConfig"], {"name": "external", "key": "custom"})
         self.assertNotIn(key, spec["podMetadata"]["annotations"])
 
-    def test_operator_query_endpoints_must_match_crd_types(self):
-        for endpoints in ("http://query:9090", [9090]):
-            with self.subTest(endpoints=endpoints):
-                result = helm({"ruler": operator(queries=endpoints)})
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("ruler.queries", result.stderr)
+    def test_ruler_query_endpoints_must_be_a_list_of_strings(self):
+        native = {"enabled": True, "config": "groups: []", "alertmanagers": ["http://alerts:9093"]}
+        scalar = "http://user:scalar-password@query:9090"
+        for mode, ruler in (("native", native), ("operator", operator())):
+            for endpoints, message in (
+                (scalar, "ruler.queries must be a list of endpoint strings"),
+                (False, "ruler.queries must be a list of endpoint strings"),
+                (["http://query:9090", 9090], "ruler.queries[1] must be an endpoint string"),
+                ([None], "ruler.queries[0] must be an endpoint string"),
+            ):
+                with self.subTest(mode=mode, endpoints=endpoints):
+                    result = helm({"ruler": {**ruler, "queries": endpoints}})
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(message, result.stderr)
+                    self.assertNotIn("scalar-password", result.stderr)
+
+    def test_ruler_rejects_blank_and_repeated_query_endpoints(self):
+        native = {"enabled": True, "config": "groups: []", "alertmanagers": ["http://alerts:9093"]}
+        first, second = "http://user:example-password@query:9090", "http://other-query:9090"
+        inferred = "dnssrv+_http._tcp.preview-thanos-query.observability.svc.cluster.example"
+        for mode, ruler in (("native", native), ("operator", operator())):
+            for case, endpoints, message in (
+                ("empty", [""], "ruler.queries[0] must not be blank"),
+                ("whitespace", [first, " \t "], "ruler.queries[1] must not be blank"),
+                ("repeat", [first, second, first], "ruler.queries[2] duplicates ruler.queries[0]"),
+                ("discovery collision", [first, inferred], "ruler.queries[1] duplicates the automatic Query endpoint"),
+            ):
+                with self.subTest(mode=mode, case=case):
+                    result = helm({"namespaceOverride": "observability", "clusterDomain": "cluster.example",
+                                   "ruler": {**ruler, "queries": endpoints}})
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(message, result.stderr)
+                    self.assertNotIn("example-password", result.stderr)
+                    self.assertNotIn(inferred, result.stderr)
+            docs = render({"namespaceOverride": "observability", "clusterDomain": "cluster.example",
+                           "ruler": {**ruler, "queries": [inferred, "query:9090", "http://query:9090"],
+                                     "dnsDiscovery": {"enabled": False}}})
+            if mode == "operator":
+                endpoints = docs[RULER]["spec"]["queryEndpoints"]
+            else:
+                args = docs["StatefulSet", NAME]["spec"]["template"]["spec"]["containers"][0]["args"]
+                endpoints = [arg.removeprefix("--query=") for arg in args if arg.startswith("--query=")]
+            self.assertEqual(endpoints, [inferred, "query:9090", "http://query:9090"])
+
+    def test_ruler_only_validates_endpoints_used_to_generate_arguments(self):
+        native = {"enabled": True, "config": "groups: []", "alertmanagers": ["http://alerts:9093"]}
+        args = ["rule", "--query=http://manual-query:9090"]
+        for endpoints in ([""], [9090]):
+            for mode, ruler in (("native", native), ("operator", operator())):
+                with self.subTest(mode=mode, enabled=False, endpoints=endpoints):
+                    docs = render({"ruler": {**ruler, "enabled": False, "queries": endpoints}})
+                    self.assertNotIn(RULER, docs)
+                    self.assertNotIn(("StatefulSet", NAME), docs)
+            with self.subTest(custom_args=True, endpoints=endpoints):
+                docs = render({"ruler": {**native, "args": args, "queries": endpoints}})
+                main = docs["StatefulSet", NAME]["spec"]["template"]["spec"]["containers"][0]
+                self.assertEqual(main["args"], args)
+        result = helm({"ruler": {**native, "command": ["/custom-entrypoint"], "queries": [""]}})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("ruler.queries[0] must not be blank", result.stderr)
 
     def test_shared_lifecycle_http_hooks_keep_named_ports(self):
         hooks = {
