@@ -504,13 +504,13 @@ class RulerRenderContracts(unittest.TestCase):
     def test_ruler_services_and_monitor_emit_unique_label_keys(self):
         component = "app.kubernetes.io/component"
         marker = "prometheus-operator/monitor"
-        operator_marker = "chpock.github.io/ruler-monitor"
+        ruler_marker = "chpock.github.io/ruler-monitor"
         instance = "app.kubernetes.io/instance"
-        common = {component: "common-component", operator_marker: "common-marker", "custom": "common"}
-        service = {component: "service-component", marker: "false", operator_marker: "service-marker",
+        common = {component: "common-component", ruler_marker: "common-marker", "custom": "common"}
+        service = {component: "service-component", marker: "false", ruler_marker: "service-marker",
                    "custom": "{{ base .Template.Name }}", "service-only": "keep"}
         monitor = {component: "monitor-component", "custom": "monitor"}
-        selector = {component: "other-component", marker: "false", operator_marker: "user-marker",
+        selector = {component: "other-component", marker: "false", ruler_marker: "user-marker",
                     instance: "", "custom": "{{ .Release.Name }}"}
         backends = (
             (False, {"enabled": True, "config": "groups: []", "alertmanagers": ["http://alerts:9093"]}),
@@ -528,20 +528,20 @@ class RulerRenderContracts(unittest.TestCase):
                     expected = {
                         ("Service", NAME, ".metadata.labels"): {
                             component: "ruler", marker: "true" if active else "false",
-                            operator_marker: NAME if managed and active else None if managed else "service-marker",
+                            ruler_marker: NAME if active else None,
                             "custom": "service.yaml", "service-only": "keep",
                         },
                         ("Service", NAME + "-headless", ".metadata.labels"): {
-                            component: "ruler", marker: None, operator_marker: None if managed else "common-marker",
+                            component: "ruler", marker: None, ruler_marker: None,
                             "custom": "common", "service-only": None,
                         },
                     }
                     if active:
                         expected["ServiceMonitor", NAME, ".metadata.labels"] = {
-                            component: "ruler", "custom": "monitor", operator_marker: "common-marker",
+                            component: "ruler", "custom": "monitor", ruler_marker: "common-marker",
                         }
                         expected["ServiceMonitor", NAME, ".spec.selector.matchLabels"] = {
-                            **selector, "custom": "preview", operator_marker: NAME if managed else "user-marker",
+                            **selector, "custom": "preview", ruler_marker: NAME,
                         }
                     for target, labels in expected.items():
                         with self.subTest(mapping=target):
@@ -553,6 +553,67 @@ class RulerRenderContracts(unittest.TestCase):
                                     self.assertEqual(actual[key], value, key)
                     if not active:
                         self.assertNotIn(("ServiceMonitor", NAME), parse(result))
+
+    def test_ruler_monitor_matches_main_service_with_custom_identity(self):
+        instance = "app.kubernetes.io/instance"
+        app = "app.kubernetes.io/name"
+        native = {"enabled": True, "config": "groups: []", "alertmanagers": ["http://alerts:9093"]}
+        for managed, ruler in ((False, native), (True, operator())):
+            for case, common, service, selector, matches in (
+                ("default", {}, {}, {}, True),
+                ("service overrides", {}, {instance: "custom", app: "custom-ruler"}, {}, True),
+                ("template context", {instance: '{{ trimSuffix ".yaml" (base .Template.Name) }}'}, {}, {}, True),
+                ("matching explicit filter", {}, {instance: "custom"}, {instance: "custom"}, True),
+                ("excluding explicit filter", {}, {}, {instance: ""}, False),
+            ):
+                with self.subTest(operator=managed, case=case):
+                    docs = render({"commonLabels": common,
+                                   "ruler": {**ruler, "service": {"labels": service}},
+                                   "metrics": {"enabled": True, "serviceMonitor": {
+                                       "enabled": True, "selector": selector}}})
+                    labels = docs["Service", NAME]["metadata"]["labels"]
+                    if case == "template context":
+                        self.assertEqual(labels[instance], "service")
+                    filters = docs["ServiceMonitor", NAME]["spec"]["selector"]["matchLabels"]
+                    self.assertEqual(all(labels.get(k) == v for k, v in filters.items()), matches)
+
+    def test_ruler_monitor_excludes_headless_and_neighbor_services(self):
+        instance = "app.kubernetes.io/instance"
+        marker = "chpock.github.io/ruler-monitor"
+        neighbor = "neighbor-thanos-ruler"
+        native = {"enabled": True, "config": "groups: []", "alertmanagers": ["http://alerts:9093"]}
+        for managed, ruler in ((False, native), (True, operator())):
+            with self.subTest(operator=managed):
+                values = {"commonLabels": {instance: "shared", "prometheus-operator/monitor": "true"},
+                          "query": {"enabled": False}, "queryFrontend": {"enabled": False},
+                          "ruler": {**ruler, "queries": ["http://query:9090"],
+                                    "service": {"additionalHeadless": True}},
+                          "metrics": {"enabled": True, "serviceMonitor": {"enabled": True}}}
+                neighbor_service = parse(helm(values, release="neighbor"))["Service", neighbor]
+                values["commonLabels"]['{{ printf "chpock.github.io/ruler-monitor" }}'] = NAME
+                docs = render(values)
+                svc = docs["Service", NAME]
+                headless = docs["Service", NAME + "-headless"]
+                filters = docs["ServiceMonitor", NAME]["spec"]["selector"]["matchLabels"]
+                matches = [s["metadata"]["name"] for s in (svc, headless, neighbor_service)
+                           if all(s["metadata"]["labels"].get(k) == v for k, v in filters.items())]
+                self.assertEqual(matches, [NAME])
+                self.assertNotIn(marker, headless["metadata"]["labels"])
+
+    def test_ruler_monitor_excludes_query_with_inherited_marker(self):
+        marker = "chpock.github.io/ruler-monitor"
+        native = {"enabled": True, "config": "groups: []", "alertmanagers": ["http://alerts:9093"]}
+        for managed, ruler in ((False, native), (True, operator())):
+            with self.subTest(operator=managed):
+                result = helm({"ruler": ruler, "commonLabels": {'{{ printf "chpock.github.io/ruler-monitor" }}': NAME},
+                               "metrics": {"enabled": True, "serviceMonitor": {"enabled": True}}})
+                docs = parse(result)
+                main_labels = docs["Service", NAME]["metadata"]["labels"]
+                query_labels = label_mapping(result, "Service", "preview-thanos-query", ".metadata.labels")
+                self.assertEqual(query_labels[marker], NAME)
+                filters = docs["ServiceMonitor", NAME]["spec"]["selector"]["matchLabels"]
+                self.assertTrue(all(main_labels.get(k) == v for k, v in filters.items()))
+                self.assertFalse(all(query_labels.get(k) == v for k, v in filters.items()))
 
     def test_ruler_monitor_selector_accepts_a_templated_mapping(self):
         selector = 'app.kubernetes.io/instance: "{{ .Release.Name }}-custom"\nError: keep\n'

@@ -152,10 +152,13 @@ Other `ThanosRuler` objects sharing this Service must also use `http` for the Se
 
 Set `metrics.enabled` and `metrics.serviceMonitor.enabled` to scrape the main Service.
 Install the `ServiceMonitor` CRD and configure Prometheus to select the monitor.
-The monitor uses the usual chart selector plus a reserved `chpock.github.io/ruler-monitor` label to select the main Service and exclude the Operator's governing Service.
+In both Ruler modes, the chart reserves `chpock.github.io/ruler-monitor` for the main Service.
+The monitor uses this label to distinguish the main Service from the optional headless Service and the Operator's governing Service.
 The monitor looks for the Service in the Service's namespace, including `namespaceOverride`.
 The ServiceMonitor itself uses the Helm release namespace unless you set `metrics.serviceMonitor.namespace`.
-The monitor can also miss the Service if you override an identity label that its selector still expects.
+The default selector does not depend on the Service's name and instance labels (`app.kubernetes.io/name` and `app.kubernetes.io/instance`).
+If you set `metrics.serviceMonitor.selector`, the Service must still match your explicit filters.
+Do not copy the reserved marker to other Services. To scrape another Service, create a separate ServiceMonitor.
 
 The monitor uses the Service's `http` port.
 Prometheus scrapes `/metrics` by default, even if `spec.routePrefix` changes the UI's route.

@@ -53,9 +53,8 @@ spec:
     matchNames:
       - {{ include "common.names.namespace" . | quote }}
   selector:
-    {{- $selector := include "common.labels.matchLabels" (dict "customLabels" .Values.commonLabels "context" $) | fromYaml }}
+    {{- $selector := include "thanos.servicemonitor.matchLabels" . | fromYaml }}
     {{- $_ := set $selector "app.kubernetes.io/component" "ruler" }}
-    {{- $selector = mergeOverwrite $selector (include "thanos.servicemonitor.matchLabels" . | fromYaml) }}
     {{- $renderedSelector := include "common.tplvalues.render" (dict "value" .Values.metrics.serviceMonitor.selector "context" $) }}
     {{- /* Decode as a nested value to distinguish a parse error from a custom label named Error. */}}
     {{- $parsed := fromYaml (printf "selector:%s" (nindent 2 $renderedSelector)) }}
@@ -67,8 +66,6 @@ spec:
     {{- else if ne $parsed.selector nil }}
       {{- fail "metrics.serviceMonitor.selector must render to a YAML mapping" }}
     {{- end }}
-    {{- if $operator }}
-      {{- $selector = mergeOverwrite (omit $selector "chpock.github.io/ruler-monitor") (include "thanos.ruler.operator.monitorSelector" . | fromYaml) }}
-    {{- end }}
+    {{- $selector = mergeOverwrite (omit $selector "chpock.github.io/ruler-monitor") (include "thanos.ruler.monitorSelector" . | fromYaml) }}
     matchLabels: {{- toYaml $selector | nindent 6 }}
 {{- end }}

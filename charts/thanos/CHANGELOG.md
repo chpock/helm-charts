@@ -31,6 +31,8 @@
 - Emit each label once on both Ruler Services and the ServiceMonitor, including its target selector, so custom labels no longer produce invalid YAML.
   Preserve chart-managed Service markers and existing explicit target selector overrides.
   Ruler selector templates must return a label mapping without YAML document markers. A null or empty result keeps the default selector.
+- Select the main Ruler Service for scraping in either backend even when its standard name or instance label is customized.
+  The chart now reserves `chpock.github.io/ruler-monitor` in both modes to distinguish the main Service from the additional headless Service. Use a separate ServiceMonitor to scrape other Services.
 
 ## 18.0.0
 

@@ -5,17 +5,13 @@ Modified for the downstream Operator-managed Ruler mode.
 */}}
 
 {{- if and (.Values.ruler.enabled) (.Values.ruler.service.additionalHeadless) -}}
-{{- $operator := include "thanos.ruler.operator.enabled" . -}}
 apiVersion: v1
 kind: Service
 metadata:
   name: {{ include "thanos.ruler.fullname" . }}-headless
   namespace: {{ include "common.names.namespace" . }}
-  {{- $labels := .Values.commonLabels }}
-  {{- if $operator }}
-    {{- $labels = omit (default dict $labels) "chpock.github.io/ruler-monitor" }}
-  {{- end }}
-  labels: {{- include "thanos.ruler.labels" ( dict "customLabels" $labels "context" $ ) | nindent 4 }}
+  {{- $labels := include "thanos.ruler.labels" ( dict "customLabels" .Values.commonLabels "context" $ ) | fromYaml }}
+  labels: {{- omit $labels "chpock.github.io/ruler-monitor" | toYaml | nindent 4 }}
   {{- if or .Values.ruler.service.headless.annotations .Values.commonAnnotations }}
   {{- $annotations := include "common.tplvalues.merge" ( dict "values" ( list .Values.ruler.service.headless.annotations .Values.commonAnnotations ) "context" . ) }}
   annotations: {{- include "common.tplvalues.render" ( dict "value" $annotations "context" $) | nindent 4 }}

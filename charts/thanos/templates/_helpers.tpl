@@ -126,7 +126,7 @@ app.kubernetes.io/component: ruler
 {{- end -}}
 
 {{/* Match the client Service, not the governing or additional headless Services. */}}
-{{- define "thanos.ruler.operator.monitorSelector" -}}
+{{- define "thanos.ruler.monitorSelector" -}}
 chpock.github.io/ruler-monitor: {{ include "thanos.ruler.fullname" . | quote }}
 {{- end -}}
 

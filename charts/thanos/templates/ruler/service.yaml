@@ -12,13 +12,11 @@ metadata:
   name: {{ include "thanos.ruler.fullname" . }}
   namespace: {{ include "common.names.namespace" . }}
   {{- $labels := include "common.tplvalues.merge" ( dict "values" ( list .Values.ruler.service.labels .Values.commonLabels ) "context" . ) }}
-  {{- if $operator }}
-    {{- $labels = omit (fromYaml $labels) "chpock.github.io/ruler-monitor" | toYaml }}
-  {{- end }}
   {{- $labels = include "thanos.ruler.labels" ( dict "customLabels" $labels "context" $ ) | fromYaml }}
+  {{- $labels = omit $labels "chpock.github.io/ruler-monitor" }}
   {{- $labels = mergeOverwrite $labels (include "thanos.servicemonitor.matchLabels" . | fromYaml) }}
-  {{- if and $operator .Values.metrics.enabled .Values.metrics.serviceMonitor.enabled }}
-    {{- $labels = mergeOverwrite $labels (include "thanos.ruler.operator.monitorSelector" . | fromYaml) }}
+  {{- if and .Values.metrics.enabled .Values.metrics.serviceMonitor.enabled }}
+    {{- $labels = mergeOverwrite $labels (include "thanos.ruler.monitorSelector" . | fromYaml) }}
   {{- end }}
   labels: {{- toYaml $labels | nindent 4 }}
   {{- if or .Values.ruler.service.annotations .Values.commonAnnotations }}

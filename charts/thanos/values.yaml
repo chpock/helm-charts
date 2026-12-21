@@ -4183,7 +4183,7 @@ ruler:
     ## @param ruler.service.labels Extra labels for Thanos Ruler service
     ## These labels override commonLabels on the main Service, except for the fixed app.kubernetes.io/component label.
     ## With metrics and the ServiceMonitor enabled, the chart sets prometheus-operator/monitor to "true".
-    ## Operator mode also reserves chpock.github.io/ruler-monitor.
+    ## The chart reserves chpock.github.io/ruler-monitor for the monitored main Ruler Service in both modes.
     ##
     labels: {}
     ## @param ruler.service.annotations Annotations for Thanos Ruler service
@@ -5542,7 +5542,7 @@ metrics:
     ##
     relabelings: []
     ## @param metrics.serviceMonitor.selector Labels used by ServiceMonitors to select Services to scrape
-    ## For Ruler, these labels override the default target selector, except for the reserved chpock.github.io/ruler-monitor label in Operator mode.
+    ## For Ruler, these labels override the default target selector, except for the reserved chpock.github.io/ruler-monitor label.
     ## A Ruler selector template must render a label mapping without YAML document markers (--- or ...).
     ## A null or empty result keeps the default selector.
     ##
