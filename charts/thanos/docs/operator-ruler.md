@@ -109,8 +109,10 @@ ruler:
   `ruler.dnsDiscovery.enabled: false` disables discovery in this direction only.
   See [Query client configuration](#query-client-configuration) for explicit endpoints and TLS.
 - `ruler.queryURL` sets the base URL for alert links in Query and both Ruler backends when the chart supplies their arguments. It does not change rule evaluation endpoints.
-  A Query Frontend HTTPRoute takes precedence, followed by an Ingress with the alert URL override enabled, then `ruler.queryURL`.
-  For an HTTPRoute link, put a concrete, literal Query Frontend hostname first.
+  An enabled Query Frontend HTTPRoute takes precedence if the chart can select a concrete hostname for an HTTPS link.
+  The chart skips wildcard entries and uses the first literal hostname before any Helm template in `queryFrontend.httpRoute.hostnames`.
+  If there is no such hostname, the chart tries an Ingress with the alert URL override enabled, then `ruler.queryURL`.
+  For a wildcard-only or template-generated route with no eligible literal hostname, set `ruler.queryURL` to a concrete URL if no Ingress override applies.
   If none of those sources supplies a link, the chart uses the main Query Service's name, namespace, HTTP port and configured HTTP or HTTPS scheme.
   The chart omits this automatic URL when Query is disabled, `query.args` replaces the Query arguments, or `httpConfig` or `existingHttpConfigSecret` replaces the generated web settings.
   Set `ruler.queryURL` or use a frontend override to keep an absolute link in generated arguments. Without one, Thanos uses its own link defaults.

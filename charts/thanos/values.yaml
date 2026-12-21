@@ -1597,6 +1597,8 @@ queryFrontend:
     parentRefs: []
     ## @param queryFrontend.httpRoute.hostnames List of hostnames to be covered by this HTTPRoute
     ## ref: https://gateway-api.sigs.k8s.io/reference/spec/#hostname
+    ## Alert links use the first literal hostname before any Helm template in this list, skipping wildcard entries.
+    ## If no hostname qualifies, the chart uses the next available alert URL source. Route matching is unchanged.
     ##
     hostnames:
       - query-frontend.thanos.local
@@ -3773,7 +3775,7 @@ ruler:
   dnsDiscovery:
     enabled: true
   ## @param ruler.queryURL Thanos Query or Query Frontend base URL for alert links, separate from evaluation endpoints
-  ## Query Frontend HTTPRoute and an enabled Ingress URL override take precedence.
+  ## An eligible Query Frontend HTTPRoute hostname and an enabled Ingress URL override take precedence.
   ## Without an explicit URL or frontend override, the chart uses the Query Service only when it generates the Query arguments and web settings.
   ## Set this for an external Query or if you replace the chart's Query listener settings.
   ## If you replace query.args or native ruler.args, set --alert.query-url in the replacement list for that workload.

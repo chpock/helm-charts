@@ -1294,6 +1294,48 @@ class AlertLinkRenderContracts(unittest.TestCase):
                        "queryFrontend": {"enabled": False}, "ruler": self.ruler(False, queryURL=url)})
         self.assert_alert_links(docs, False, url)
 
+    def test_route_alert_link_uses_first_concrete_hostname_before_templates(self):
+        for managed in (False, True):
+            for case, hosts, route_hosts in (
+                ("skip wildcard", ["*.example.test", "first.example.test", "second.example.test"],
+                 ["*.example.test", "first.example.test", "second.example.test"]),
+                ("preserve literal before template", ["first.example.test", "{{ .Release.Name }}.example.test"],
+                 ["first.example.test", "preview.example.test"]),
+            ):
+                with self.subTest(operator=managed, case=case):
+                    docs = render({"queryFrontend": {"httpRoute": {"enabled": True, "hostnames": hosts}},
+                                   "ruler": self.ruler(managed, queryURL="https://fallback.example.test")})
+                    route = docs["HTTPRoute", "preview-thanos-query-frontend"]
+                    self.assertEqual(route["spec"]["hostnames"], route_hosts)
+                    self.assert_alert_links(docs, managed, "https://first.example.test")
+
+    def test_route_without_literal_candidate_preserves_other_alert_link_sources(self):
+        ingress = {"enabled": True, "hostname": "ingress.example.test", "tls": True,
+                   "overrideAlertQueryURL": True}
+        explicit = "https://explicit.example.test"
+        internal = "http://preview-thanos-query.monitoring.svc.cluster.local:9090"
+        for managed in (False, True):
+            for case, hosts, route_hosts, use_ingress, query_url, query_enabled, expected in (
+                ("empty to Ingress", [], [], True, explicit, True, "https://ingress.example.test"),
+                ("null to internal", None, None, False, "", True, internal),
+                ("wildcard to explicit", ["*.example.test"], ["*.example.test"], False, explicit, True, explicit),
+                ("template to internal", ["{{ .Release.Name }}.example.test"], ["preview.example.test"],
+                 False, "", True, internal),
+                ("conditional before literal", ["{{ if false }}ignored.example.test", "removed.example.test",
+                                                "{{ end }}actual.example.test"], ["actual.example.test"],
+                 False, explicit, True, explicit),
+                ("no other source", [], [], False, "", False, None),
+            ):
+                with self.subTest(operator=managed, case=case):
+                    frontend = {"httpRoute": {"enabled": True, "hostnames": hosts}}
+                    if use_ingress:
+                        frontend["ingress"] = ingress
+                    docs = render({"queryFrontend": frontend, "query": {"enabled": query_enabled},
+                                   "ruler": self.ruler(managed, queryURL=query_url)})
+                    route = docs["HTTPRoute", "preview-thanos-query-frontend"]
+                    self.assertEqual(route["spec"].get("hostnames"), route_hosts)
+                    self.assert_alert_links(docs, managed, expected, query_enabled=query_enabled)
+
 
 class NamespaceRenderContracts(unittest.TestCase):
     domain = "cluster.example"

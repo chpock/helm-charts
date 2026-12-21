@@ -38,6 +38,8 @@
 - Use the actual Query Service name and HTTP or HTTPS scheme for the default alert link in Query and both Ruler modes.
   The chart does not supply a fallback URL when Query is disabled or when `query.args`, `httpConfig`, or `existingHttpConfigSecret` replaces the generated settings.
   Set `ruler.queryURL` or use a frontend override to keep an absolute link in generated arguments. If you replace `query.args`, set `--alert.query-url` in that list to configure the link in Query.
+- Use the first concrete Query Frontend HTTPRoute hostname declared before any Helm template for alert links, skipping wildcard entries.
+  If no such hostname exists, use the next available source: an enabled Ingress override, `ruler.queryURL`, or the internal Query URL. HTTPRoute rendering is unchanged.
 
 ## 18.0.0
 

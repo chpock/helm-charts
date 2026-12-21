@@ -436,8 +436,22 @@ Return the Thanos Ruler configuration configmap.
 Return the alert source URL used by Thanos Query and Ruler, if available.
 */}}
 {{- define "thanos.ruler.queryURL" -}}
+{{- $routeHost := "" -}}
 {{- if and .Values.queryFrontend.enabled .Values.queryFrontend.httpRoute.enabled -}}
-    {{- printf "https://%s" (.Values.queryFrontend.httpRoute.hostnames | first) -}}
+    {{- $templateSeen := false -}}
+    {{- range .Values.queryFrontend.httpRoute.hostnames -}}
+        {{- if and (not $routeHost) (not $templateSeen) -}}
+            {{- /* The route applies tpl to the whole list, so a template can remove later literal entries. */ -}}
+            {{- if contains "{{" . -}}
+                {{- $templateSeen = true -}}
+            {{- else if and . (not (hasPrefix "*." .)) -}}
+                {{- $routeHost = . -}}
+            {{- end -}}
+        {{- end -}}
+    {{- end -}}
+{{- end -}}
+{{- if $routeHost -}}
+    {{- printf "https://%s" $routeHost -}}
 {{- else if and .Values.queryFrontend.enabled .Values.queryFrontend.ingress.enabled .Values.queryFrontend.ingress.hostname .Values.queryFrontend.ingress.overrideAlertQueryURL -}}
     {{- printf "%s://%s" (ternary "https" "http" .Values.queryFrontend.ingress.tls) (tpl .Values.queryFrontend.ingress.hostname .) -}}
 {{- else if .Values.ruler.queryURL -}}
