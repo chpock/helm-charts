@@ -189,6 +189,12 @@ For those destinations, specify the required rules with `query.networkPolicy.ext
 The Ruler's ingress policy must still allow the connection.
 Check the main Service path on your cluster's network plugin if its published port differs from the Ruler Pod port.
 
+If the Ruler's NetworkPolicy is enabled with `ruler.networkPolicy.allowExternal: false`, its shared ingress rule uses the chart-wide name and instance labels.
+When the chart generates Query's automatic Ruler endpoint, it adds a separate ingress rule for TCP on the named `grpc` port if Query's effective name or instance label differs.
+This rule selects only the chart's Query Pods in the same namespace, and it adds no HTTP access.
+It does not change the shared rule or other existing permissions.
+If you replace the generated arguments with `query.args` or disable automatic discovery, use `ruler.networkPolicy.extraIngress` if the existing rules do not allow Query to connect.
+
 If the Ruler queries the chart's Query Frontend and that policy has `queryFrontend.networkPolicy.allowExternal: false`, use `queryFrontend.networkPolicy.extraIngress` to allow HTTP from the Ruler Pods.
 If `allowExternal` or `allowExternalEgress` is off, check your own rules for traffic from Gateway, Ingress or Prometheus Pods and to external Query, Alertmanager, object storage or remote-write destinations.
 

@@ -88,9 +88,10 @@ spec:
         - port: {{ .Values.ruler.containerPorts.grpc }}
         - port: {{ .Values.ruler.service.ports.grpc }}
       {{- if not .Values.ruler.networkPolicy.allowExternal }}
+      {{- $releaseSelector := include "common.labels.matchLabels" ( dict "customLabels" .Values.commonLabels "context" $ ) }}
       from:
         - podSelector:
-            matchLabels: {{- include "common.labels.matchLabels" ( dict "customLabels" .Values.commonLabels "context" $ ) | nindent 14 }}
+            matchLabels: {{- $releaseSelector | nindent 14 }}
         {{- if $operator }}
         - podSelector:
             matchLabels: {{- $selector | nindent 14 }}
@@ -112,6 +113,20 @@ spec:
               {{- end }}
           {{- end }}
         {{- end }}
+      {{- if and .Values.query.enabled .Values.query.dnsDiscovery.enabled (not .Values.query.args) }}
+      {{- $queryPodLabels := include "common.tplvalues.merge" ( dict "values" ( list .Values.query.podLabels .Values.commonLabels ) "context" . ) }}
+      {{- $querySelector := include "common.labels.matchLabels" ( dict "customLabels" $queryPodLabels "context" $ ) }}
+      {{- if ne $releaseSelector $querySelector }}
+    # Keep the allowance for Query's generated endpoint separate from HTTP access.
+    - ports:
+        - port: grpc
+          protocol: TCP
+      from:
+        - podSelector:
+            matchLabels: {{- $querySelector | nindent 14 }}
+              app.kubernetes.io/component: query
+      {{- end }}
+      {{- end }}
       {{- end }}
     {{- if .Values.ruler.networkPolicy.extraIngress }}
     {{- include "common.tplvalues.render" ( dict "value" .Values.ruler.networkPolicy.extraIngress "context" $ ) | nindent 4 }}

@@ -567,6 +567,95 @@ class RulerRenderContracts(unittest.TestCase):
                         for peer in rule.get(side, [])) for rule in rules
             ), (side, label, port))
 
+    def test_restricted_ruler_ingress_allows_discovering_query_on_grpc(self):
+        policy_key = "NetworkPolicy", NAME
+        identity = ("app.kubernetes.io/name", "app.kubernetes.io/instance")
+        extra = {"ports": [{"port": 8443}], "from": [{"ipBlock": {"cidr": "192.0.2.0/24"}}]}
+        for managed in (False, True):
+            for headless in (False, True):
+                for key in identity:
+                    with self.subTest(operator=managed, headless=headless, overridden_label=key):
+                        ruler = operator() if managed else {
+                            "enabled": True, "config": "groups: []", "alertmanagers": ["http://alerts:9093"],
+                        }
+                        ruler.update(
+                            queries=["http://evaluation:9090"], dnsDiscovery={"enabled": False},
+                            service={"additionalHeadless": headless, "ports": {"http": 29090, "grpc": 10902}},
+                            networkPolicy={"allowExternal": False, "allowExternalEgress": False,
+                                           "ingressNSMatchLabels": {"team": "platform"},
+                                           "ingressNSPodMatchLabels": {"role": "monitoring"},
+                                           "extraIngress": [extra]},
+                        )
+                        if not managed:
+                            ruler["containerPorts"] = {"grpc": 19001}
+                        values = {"namespaceOverride": "observability", "ruler": ruler,
+                                  "commonLabels": dict(zip(identity, ("shared-name", "shared-instance")))}
+                        query = {"podLabels": {key: "{{ .Release.Name }}-query"}}
+                        automatic = render({**values, "query": query})
+                        manual = render({**values, "query": {**query, "dnsDiscovery": {"enabled": False}}})
+                        deployment = automatic["Deployment", "preview-thanos-query"]
+                        pod = deployment["spec"]["template"]
+                        selector = deployment["spec"]["selector"]["matchLabels"]
+                        self.assertTrue(all(pod["metadata"]["labels"].get(k) == v for k, v in selector.items()))
+                        self.assertEqual(selector[key], "preview-query")
+
+                        service_name = NAME + ("-headless" if headless else "")
+                        service = automatic["Service", service_name]
+                        namespace = service["metadata"]["namespace"]
+                        self.assertIn(f"--endpoint=dnssrv+_grpc._tcp.{service_name}.{namespace}.svc.cluster.local",
+                                      pod["spec"]["containers"][0]["args"])
+                        self.assertEqual(automatic[policy_key]["metadata"]["namespace"], namespace)
+                        self.assertEqual(deployment["metadata"]["namespace"], namespace)
+                        grpc = next(port for port in service["spec"]["ports"] if port["name"] == "grpc")
+                        self.assertEqual(grpc["targetPort"], "grpc")
+                        if not managed:
+                            ports = automatic["StatefulSet", NAME]["spec"]["template"]["spec"]["containers"][0]["ports"]
+                            self.assertIn({"name": "grpc", "containerPort": 19001, "protocol": "TCP"}, ports)
+
+                        original = manual[policy_key]["spec"]
+                        current = automatic[policy_key]["spec"]
+                        self.assertEqual(current["egress"], original["egress"])
+                        self.assertEqual(current["podSelector"], original["podSelector"])
+                        self.assertIn(extra, original["ingress"])
+                        expected = {"ports": [{"port": grpc["targetPort"], "protocol": "TCP"}],
+                                    "from": [{"podSelector": {"matchLabels": selector}}]}
+                        self.assertIn(expected, current["ingress"], "generated Ruler endpoint needs Query ingress")
+                        self.assertEqual([rule for rule in current["ingress"] if rule != expected], original["ingress"])
+                        self.assertEqual(current["ingress"].count(expected), 1)
+
+    def test_ruler_query_ingress_respects_identity_and_discovery_switches(self):
+        policy_key = "NetworkPolicy", NAME
+        instance = "app.kubernetes.io/instance"
+        for managed in (False, True):
+            base = operator() if managed else {"enabled": True, "config": "groups: []",
+                                               "alertmanagers": ["http://alerts:9093"]}
+            ruler = {**base, "queries": ["http://evaluation:9090"], "networkPolicy": {"allowExternal": False}}
+            labels = {"commonLabels": {instance: "shared-instance"}}
+            baseline = render({**labels, "ruler": ruler, "query": {"dnsDiscovery": {"enabled": False}}})
+            original = baseline[policy_key]["spec"]["ingress"]
+            custom = {"podLabels": {instance: "custom-query"}}
+            for case, query, ruler_overrides in (
+                ("shared identity", {"podLabels": {"team": "evaluation"}}, {}),
+                ("same effective instance",
+                 {"podLabels": {instance: '{{ index .Values.commonLabels "app.kubernetes.io/instance" }}'}}, {}),
+                ("discovery disabled", {**custom, "dnsDiscovery": {"enabled": False},
+                                        "stores": ["external-ruler:10901"]}, {}),
+                ("explicit args", {**custom, "args": ["query", "--endpoint=external-ruler:10901"]}, {}),
+                ("query disabled", {**custom, "enabled": False}, {}),
+                ("ingress unrestricted", custom, {"networkPolicy": {"allowExternal": True}}),
+                ("policy disabled", custom, {"networkPolicy": {"enabled": False, "allowExternal": False}}),
+                ("ruler disabled", custom, {"enabled": False}),
+            ):
+                with self.subTest(operator=managed, case=case):
+                    docs = render({**labels, "query": query, "ruler": {**ruler, **ruler_overrides}})
+                    if case in ("policy disabled", "ruler disabled"):
+                        self.assertNotIn(policy_key, docs)
+                    elif case == "ingress unrestricted":
+                        self.assertEqual(docs[policy_key]["spec"]["ingress"], [{"ports": original[0]["ports"]}])
+                    else:
+                        self.assertEqual(docs[policy_key]["spec"]["ingress"], original)
+
+
     def test_restricted_ruler_egress_selects_the_destination_pods(self):
         name = "app.kubernetes.io/name"
         instance = "app.kubernetes.io/instance"

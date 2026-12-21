@@ -17,6 +17,7 @@
 - Make ServiceMonitors look for Services in their actual namespace. The namespace of the ServiceMonitor or PrometheusRule objects themselves does not change.
 - In both Ruler backends, restricted egress rules for Query and Query Frontend match the destination Pod labels, including custom name and instance labels.
 - Allow restricted Query egress to the Ruler's gRPC Pod port in either backend when automatic Ruler discovery is enabled.
+- Allow gRPC ingress on both Ruler backends from automatically discovering Query Pods whose name or instance labels differ from the shared chart labels.
 
 ## 18.0.0
 
