@@ -25,6 +25,9 @@
   For component names of 57 to 63 characters, add `thanos-client.chpock.github.io/<fullname>: "true"` to client Pods that rely on the label rule.
   Shorter names keep their existing keys. See [NetworkPolicy client labels](docs/network-policies.md) for the exact keys and downgrade limits.
 - Fix the Ruler Ingress backend for the main host and `extraHosts` when the chart shortens the Ruler Service name. This applies to both Ruler backends.
+- Native Ruler no longer adds an automatic HTTP Query endpoint when custom HTTP server configuration is set, matching Operator mode.
+  Before upgrading such a native release, set `ruler.queries` or supply a Query client configuration, even if the custom server configuration still serves plain HTTP.
+  See [Query client configuration](docs/operator-ruler.md#query-client-configuration).
 
 ## 18.0.0
 

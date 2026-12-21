@@ -121,8 +121,8 @@ spec:
     {{- end }}
     {{- $endpoints = $ruler.queries }}
   {{- end }}
-  {{- if and .Values.query.enabled $ruler.dnsDiscovery.enabled (not (include "thanos.httpConfigEnabled" .)) }}
-    {{- $endpoint := printf "dnssrv+_http._tcp.%s.%s.svc.%s" (include "thanos.query.fullname" .) (include "common.names.namespace" .) .Values.clusterDomain }}
+  {{- $endpoint := include "thanos.ruler.queryDiscovery.endpoint" . }}
+  {{- if $endpoint }}
     {{- $endpoints = prepend $endpoints $endpoint }}
   {{- end }}
   {{- if ne $extensions.queryConfig nil }}

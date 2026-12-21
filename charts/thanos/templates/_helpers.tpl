@@ -355,6 +355,13 @@ Return the Thanos HTTPS and basic auth configuration secret.
 {{- end -}}
 {{- end -}}
 
+{{/* Return the Ruler's automatic HTTP Query endpoint only for the chart's default HTTP listener. */}}
+{{- define "thanos.ruler.queryDiscovery.endpoint" -}}
+{{- if and .Values.query.enabled .Values.ruler.dnsDiscovery.enabled (not (include "thanos.httpConfigEnabled" .)) -}}
+{{- printf "dnssrv+_http._tcp.%s.%s.svc.%s" (include "thanos.query.fullname" .) (include "common.names.namespace" .) .Values.clusterDomain -}}
+{{- end -}}
+{{- end -}}
+
 {{/*
 Return the Thanos HTTPS and basic auth configuration secret.
 */}}
@@ -601,6 +608,7 @@ Compile all warnings into a single message, and call fail.
 {{- $messages := append $messages (include "thanos.validateValues.objstore" .) -}}
 {{- $messages := append $messages (include "thanos.validateValues.ruler.alertmanagers" .) -}}
 {{- $messages := append $messages (include "thanos.validateValues.ruler.config" .) -}}
+{{- $messages := append $messages (include "thanos.validateValues.ruler.queryDiscovery" .) -}}
 {{- $messages := append $messages (include "thanos.validateValues.sharded.service" .) -}}
 {{- $messages := append $messages (include "thanos.validateValues.receive" .) -}}
 {{- $messages := without $messages "" -}}
@@ -667,6 +675,18 @@ thanos: ruler configuration
       1) Provide it using the 'ruler.config' parameter
       2) Provide it using an existing Configmap and using the 'ruler.existingConfigmap' parameter
       3) Put your ruler.yml under the 'files/conf/' directory
+{{- end -}}
+{{- end -}}
+
+{{/* Diagnose the native setup only when the chart would previously have added a Query endpoint. */}}
+{{- define "thanos.validateValues.ruler.queryDiscovery" -}}
+{{- $ruler := .Values.ruler -}}
+{{- if and (include "thanos.ruler.native.enabled" .) .Values.query.enabled $ruler.dnsDiscovery.enabled
+  (not (include "thanos.ruler.queryDiscovery.endpoint" .))
+  (not (or $ruler.queries $ruler.extraFlags $ruler.command $ruler.args)) -}}
+thanos: ruler Query configuration
+    The chart does not use automatic Query discovery with custom HTTP server configuration.
+    Set ruler.queries or configure the Query client with ruler.extraFlags (for example, --query.config-file and its required file mounts).
 {{- end -}}
 {{- end -}}
 

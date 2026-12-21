@@ -920,6 +920,50 @@ class RulerRenderContracts(unittest.TestCase):
         self.assertEqual(spec["queryConfig"], config)
         self.assertNotIn("queryEndpoints", spec)
 
+    def test_native_ruler_skips_automatic_query_for_custom_web_configuration(self):
+        for web in (
+            {"https": {"enabled": True, "existingSecret": "query-certs"}},
+            {"auth": {"basicAuthUsers": {"example": "test-password"}}},
+            {"httpConfig": "http_server_config:\n  headers:\n    X-Content-Type-Options: nosniff\n"},
+            {"existingHttpConfigSecret": "query-web"},
+        ):
+            with self.subTest(web=list(web)):
+                ruler = {"enabled": True, "config": "groups: []", "alertmanagers": ["http://alerts:9093"]}
+                result = helm({**web, "ruler": ruler})
+                with self.subTest(explicit=False):
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("automatic Query discovery", result.stderr)
+                    self.assertIn("ruler.queries", result.stderr)
+                    self.assertIn("ruler.extraFlags", result.stderr)
+                with self.subTest(explicit=True):
+                    addresses = ["https://query.example.test:9443/path", "http://other.example.test:9090"]
+                    docs = render({**web, "ruler": {**ruler, "queries": addresses}})
+                    pod = docs["StatefulSet", NAME]["spec"]["template"]["spec"]
+                    query_args = [arg for arg in pod["containers"][0]["args"] if arg.startswith("--query=")]
+                    self.assertEqual(query_args, [f"--query={address}" for address in addresses])
+
+    def test_native_ruler_keeps_user_supplied_query_client_configuration(self):
+        tls = {"enabled": True, "existingSecret": "query-certs"}
+        ruler = {"enabled": True, "config": "groups: []", "alertmanagers": ["http://alerts:9093"]}
+        mount = {"name": "query-client", "mountPath": "/query-client", "readOnly": True}
+        volume = {"name": "query-client", "secret": {"secretName": "query-client"}}
+        flag = "--query.config-file=/query-client/query.yml"
+        for dns_discovery in (True, False):
+            for custom_args in (True, False):
+                with self.subTest(dns_discovery=dns_discovery, custom_args=custom_args):
+                    args = {"args": ["rule", flag]} if custom_args else {"extraFlags": [flag]}
+                    docs = render({"https": tls, "ruler": {**ruler, **args, "dnsDiscovery": {"enabled": dns_discovery},
+                                   "extraVolumeMounts": [mount], "extraVolumes": [volume]}})
+                    pod = docs["StatefulSet", NAME]["spec"]["template"]["spec"]
+                    self.assertIn(volume, pod["volumes"])
+                    main = pod["containers"][0]
+                    self.assertIn(mount, main["volumeMounts"])
+                    if custom_args:
+                        self.assertEqual(main["args"], ["rule", flag])
+                    else:
+                        self.assertEqual([arg for arg in main["args"] if arg.startswith(("--query=", "--query.config"))],
+                                         [flag])
+
     def test_custom_probe_cannot_use_wrong_scheme_on_ruler_listener(self):
         web = {"tlsConfig": {"cert": {"secret": {"name": "cert", "key": "tls.crt"}},
                              "keySecret": {"name": "cert", "key": "tls.key"}}}

@@ -104,9 +104,10 @@ ruler:
 
 ### Query, alerts and storage
 
-- By default, the Ruler uses DNS discovery of the chart's HTTP Query Service. `ruler.dnsDiscovery.enabled: false` disables discovery in this direction only. Use `ruler.queries` for explicit evaluation endpoints.
-  If Query needs client credentials or a custom CA, set `ruler.operator.spec.queryConfig` to a Secret name and key in the Ruler's namespace. Leave `ruler.queries` empty and disable DNS discovery if it would find an endpoint.
+- In both Ruler modes, automatic DNS discovery finds the chart's Query Service only when no custom HTTP server configuration is set.
   The automatic address uses the Query Service namespace, including `namespaceOverride`.
+  `ruler.dnsDiscovery.enabled: false` disables discovery in this direction only.
+  See [Query client configuration](#query-client-configuration) for explicit endpoints and TLS.
 - `ruler.queryURL` sets the link in alerts, not the endpoint for evaluation. Both backends use the same URL derivation, including Query Frontend overrides.
   For automatic alert links from an HTTPRoute, put a concrete, literal Query Frontend hostname first.
   The default internal link uses the Query Service namespace but still assumes HTTP and an untruncated Query Service name. Set `ruler.queryURL` if those assumptions do not match and no Query Frontend override applies.
@@ -174,10 +175,20 @@ For HTTPS, configure certificate trust for scrapers and for the Ingress or Gatew
 For gRPC TLS, mount the server certificate and key in the Ruler container and set `ruler.operator.spec.grpcServerTlsConfig.certFile` and `keyFile`.
 Configure Query with compatible gRPC credentials and trust separately from web TLS.
 
-For Query evaluation over HTTPS, set `ruler.queries` or `ruler.operator.spec.queryConfig`.
-Use an HTTPS URL for a TLS-enabled Query listener; the chart does not rewrite addresses you supply.
-Use an address that matches the Query server certificate and configure trust for that certificate; use `queryConfig` when the server requires client authentication.
-The chart does not infer an HTTPS evaluation endpoint.
+### Query client configuration
+
+The chart does not infer evaluation endpoints if `https.enabled`, `auth.basicAuthUsers`, `httpConfig`, or `existingHttpConfigSecret` is set.
+It does not inspect custom configuration or infer an HTTPS endpoint.
+If you ran native Ruler with one of these settings and relied on automatic discovery, configure the evaluation endpoint before upgrading, even if the custom configuration still serves plain HTTP.
+
+Set `ruler.queries` to explicit URLs when the default client settings are sufficient.
+For HTTPS, use an address that matches the Query server certificate and make sure the client trusts its issuer.
+The chart does not rewrite explicit URLs.
+
+If Query requires a custom CA, client certificate, or other credentials, supply a Thanos Query client configuration.
+In native mode, pass `--query.config-file=<path>` in `ruler.extraFlags` and mount the configuration and any files it references with `ruler.extraVolumes` and `ruler.extraVolumeMounts`.
+In Operator mode, set `ruler.operator.spec.queryConfig` to a Secret name and key in the Ruler namespace, and mount any additional files the configuration references.
+For either mode, leave `ruler.queries` empty and set `ruler.dnsDiscovery.enabled: false` if an automatic endpoint would otherwise be generated.
 
 ### Network policies
 

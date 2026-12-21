@@ -3767,8 +3767,9 @@ ruler:
   ## @param ruler.replicaLabel Label to treat as a replica indicator along which data is de-duplicated
   ##
   replicaLabel: replica
-  ## @param ruler.dnsDiscovery.enabled Dynamically configure Query APIs using DNS discovery
-  ##
+  ## @param ruler.dnsDiscovery.enabled Discover the chart's Query HTTP endpoint when no custom HTTP server configuration is set
+  ## If https.enabled, auth.basicAuthUsers, httpConfig or existingHttpConfigSecret is set, configure the Query client explicitly.
+  ## This controls evaluation (Ruler to Query), not discovery of Ruler by Query.
   dnsDiscovery:
     enabled: true
   ## @param ruler.queryURL Thanos query/query-frontend URL to link in Ruler UI.
