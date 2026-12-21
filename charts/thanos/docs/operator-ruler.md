@@ -122,6 +122,12 @@ Reloading rules does not apply these changes.
 Changes to the rendered `ruler.alertmanagersConfig` also trigger a rollout in both Ruler backends because Thanos reads the Alertmanager configuration at startup.
 With `OnDelete`, replace the Pods manually after the update.
 
+When `ruler.alertmanagersConfig` is set, `helm template --show-only templates/ruler/secret.yaml` renders both the Alertmanager Secret and the Ruler workload.
+The `--output-dir` option writes them to the same file.
+The standalone StatefulSet and ThanosRuler template paths emit no manifest in this mode.
+To inspect only the workload, select it by Kubernetes kind and name from the full render without logging the Secret.
+Using `ruler.alertmanagers` with URLs leaves the template paths unchanged.
+
 The chart does not hash the contents of external Secrets.
 If you change startup-only settings in an external Secret, restart the Ruler Pods to apply the new configuration.
 
@@ -148,7 +154,8 @@ Other `ThanosRuler` objects sharing this Service must also use `http` for the Se
 Set `metrics.enabled` and `metrics.serviceMonitor.enabled` to scrape the main Service.
 Install the `ServiceMonitor` CRD and configure Prometheus to select the monitor.
 The monitor uses the usual chart selector plus a reserved `chpock.github.io/ruler-monitor` label to select the main Service and exclude the Operator's governing Service.
-The monitor looks for the Service in its namespace, including `namespaceOverride`. Use `metrics.serviceMonitor.namespace` to place the monitor itself in a different namespace.
+The monitor looks for the Service in the Service's namespace, including `namespaceOverride`.
+The ServiceMonitor itself uses the Helm release namespace unless you set `metrics.serviceMonitor.namespace`.
 The monitor can also miss the Service if you override an identity label that its selector still expects.
 
 The monitor uses the Service's `http` port.

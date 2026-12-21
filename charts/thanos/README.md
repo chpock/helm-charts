@@ -1,6 +1,14 @@
 # Thanos Helm chart
 
-This chart deploys Thanos components on Kubernetes. Package version `18.0.0` starts this repository's version series; it is based on Bitnami chart `17.6.0` and deploys Thanos `0.39.2`. The package version change does not upgrade Thanos. The import preserves the vendor templates, defaults, dependencies, and image references.
+This chart deploys Thanos components on Kubernetes.
+The first downstream release, `18.0.0`, imported Bitnami chart `17.6.0` and kept Thanos at `0.39.2`.
+See the [downstream changelog](CHANGELOG.md) for fixes to the Bitnami chart and upgrade notes.
+
+## Prometheus Operator-managed Ruler
+
+This chart can deploy Thanos Ruler through Prometheus Operator to load rules from `PrometheusRule` objects.
+The file-based Ruler remains the default.
+See the [Operator Ruler guide](docs/operator-ruler.md) for setup, configuration, and migration.
 
 ## Published packages
 
@@ -20,38 +28,11 @@ helm install monitoring charts/thanos --namespace monitoring --create-namespace
 
 The first command fetches `common` and `minio` at the versions recorded in `Chart.lock`. The second lets you inspect the manifests without installing them. To supply your own settings, pass `-f my-values.yaml` to both `template` and `install`. Use `helm show values charts/thanos` to read the defaults and parameter descriptions.
 
-## Overriding the component namespace
-
-When `namespaceOverride` differs from Helm's `--namespace`, generated discovery addresses, the generated Receive hashring, the default internal alert link, and the Query connection details in Helm's notes use the namespace of the target components.
-ServiceMonitors also look for Services in that namespace. The monitors themselves still live in `metrics.serviceMonitor.namespace`, or in the Helm release namespace if that setting is empty.
-
-## Prometheus Operator-managed Ruler
-
-Set `ruler.enabled: true` to enable the file-based Ruler.
-Also set `ruler.operator.enabled: true` to load rules from `PrometheusRule` objects instead.
-Both modes use the chart's client Service, object storage and Alertmanager settings.
-Both modes name the Pod ports `http` and `grpc`.
-When Query restricts egress, automatic Ruler discovery adds a rule for the Ruler Pods' `grpc` port in either mode.
-See [Network policies](docs/operator-ruler.md#network-policies) for limits on this allowance.
-
-Install Prometheus Operator and the required CRDs first.
-Changes to Operator web or remote write settings roll the Ruler Pods by default. With `OnDelete`, replace the Pods manually.
-See [Operator-managed Ruler](docs/operator-ruler.md) for a working values example, settings supported by each backend, and what to check before switching an existing Ruler.
-
-## Updating Ruler Alertmanager settings
-
-In either Ruler backend, changes to the rendered `ruler.alertmanagersConfig` trigger a Pod rollout under `RollingUpdate`.
-The first upgrade with this checksum also rolls Pods that use the chart-managed configuration.
-With `OnDelete`, replace the Pods manually.
-
-When `ruler.alertmanagersConfig` is set, `helm template --show-only templates/ruler/secret.yaml` selects both the Alertmanager Secret and the Ruler workload.
-`--output-dir` writes them to the same file. The standalone StatefulSet or ThanosRuler template path does not emit a manifest in this mode.
-To inspect just the workload, select it by Kubernetes kind and name from the full render without logging the Secret.
-Using the `ruler.alertmanagers` URL list does not change template paths.
-
 ## Upgrading and identifying the base
 
-Read the [downstream changelog](CHANGELOG.md), rebuild dependencies after changing the source version, and render the chart with the values, release name, and namespace used by your deployment. To upgrade the release above using your own values file:
+Rebuild dependencies after changing the source version.
+Render the chart with the values, release name, and namespace used by your deployment.
+To upgrade the release above with your own values file, run:
 
 ```sh
 helm upgrade monitoring charts/thanos --namespace monitoring -f my-values.yaml
