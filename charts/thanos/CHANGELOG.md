@@ -12,6 +12,9 @@
 - Roll both Ruler backends under `RollingUpdate` when the chart-managed `ruler.alertmanagersConfig` changes, so the Pods use the updated destinations.
   The first upgrade adds the checksum and rolls Pods that use this setting. With `OnDelete`, replace the Pods manually.
   In this configuration mode, Helm renders the Secret and Ruler workload from `templates/ruler/secret.yaml`; update any file-specific render commands.
+- Honor `namespaceOverride` in generated Query and Ruler discovery addresses, the generated Receive hashring, the default internal alert link, and the Query connection details in Helm's notes.
+  If the corrected namespace changes the generated hashring, the chart also updates the Pod template checksum for Receive and Receive Distributor.
+- Make ServiceMonitors look for Services in their actual namespace. The namespace of the ServiceMonitor or PrometheusRule objects themselves does not change.
 
 ## 18.0.0
 

@@ -5,7 +5,10 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
+import tarfile
+import tempfile
 import unittest
 
 
@@ -15,10 +18,10 @@ NAME = "preview-thanos-ruler"
 RULER = ("ThanosRuler", NAME)
 
 
-def helm(values, *args):
+def helm(values, *args, chart=CHART):
     values = {"existingObjstoreSecret": "storage", **values}
     return subprocess.run(
-        ["helm", "template", "preview", CHART, "--namespace", "monitoring", *args, "-f", "-"],
+        ["helm", "template", "preview", chart, "--namespace", "monitoring", *args, "-f", "-"],
         cwd=ROOT, input=json.dumps(values), text=True, capture_output=True,
     )
 
@@ -364,6 +367,34 @@ class RulerRenderContracts(unittest.TestCase):
                 self.assertEqual(resource["metadata"]["annotations"]["example.org/template"],
                                  f"thanos/templates/ruler/{path}")
 
+    def test_ruler_evaluation_discovery_uses_the_query_service_namespace(self):
+        explicit = "http://external-query:9090"
+        domain = "cluster.example"
+        backends = {
+            "native": {"enabled": True, "config": "groups: []", "alertmanagers": ["http://alerts:9093"]},
+            "operator": operator(),
+        }
+        for mode, ruler in backends.items():
+            for override in ("", "observability"):
+                for discovery in (False, True):
+                    with self.subTest(mode=mode, namespace_override=override, discovery=discovery):
+                        docs = render({"namespaceOverride": override, "clusterDomain": domain, "ruler": {
+                            **ruler, "queries": [explicit], "dnsDiscovery": {"enabled": discovery},
+                        }})
+                        service = docs["Service", "preview-thanos-query"]["metadata"]
+                        self.assertEqual(service["namespace"], override or "monitoring")
+                        if mode == "operator":
+                            endpoints = docs[RULER]["spec"]["queryEndpoints"]
+                        else:
+                            containers = docs["StatefulSet", NAME]["spec"]["template"]["spec"]["containers"]
+                            args = next(container["args"] for container in containers if container["name"] == "ruler")
+                            endpoints = [flag.removeprefix("--query=") for flag in args if flag.startswith("--query=")]
+                        expected = [explicit]
+                        if discovery:
+                            service_dns = f"{service['name']}.{service['namespace']}.svc.{domain}"
+                            expected.insert(0, f"dnssrv+_http._tcp.{service_dns}")
+                        self.assertEqual(endpoints, expected)
+
     def test_query_config_does_not_override_shared_endpoints(self):
         no_discovery = {"enabled": False}
         result = helm({"ruler": operator(dnsDiscovery=no_discovery)})
@@ -648,6 +679,168 @@ class RulerRenderContracts(unittest.TestCase):
         self.assertEqual(render(values)[RULER]["spec"]["alertQueryUrl"], "https://rules.example.com")
         frontend["httpRoute"]["enabled"] = False
         self.assertEqual(render(values)[RULER]["spec"]["alertQueryUrl"], "https://fallback.example.com")
+
+
+class NamespaceRenderContracts(unittest.TestCase):
+    domain = "cluster.example"
+
+    @staticmethod
+    def main_container(workload):
+        return workload["spec"]["template"]["spec"]["containers"][0]
+
+    def service_dns(self, service):
+        meta = service["metadata"]
+        return f"{meta['name']}.{meta['namespace']}.svc.{self.domain}"
+
+    def query_endpoints(self, docs):
+        args = self.main_container(docs["Deployment", "preview-thanos-query"])["args"]
+        return [arg for arg in args if arg.startswith(("--endpoint=", "--endpoint-group="))]
+
+    def test_query_discovers_ruler_and_receive_services(self):
+        native = {"enabled": True, "config": "groups: []", "alertmanagers": ["http://alerts:9093"]}
+        explicit = "--endpoint=external-query:10901"
+        for ruler in (native, operator()):
+            for headless, discovery in ((False, True), (True, True), (True, False)):
+                with self.subTest(operator="operator" in ruler, headless=headless, discovery=discovery):
+                    service = {"additionalHeadless": headless}
+                    docs = render({
+                        "namespaceOverride": "observability", "clusterDomain": self.domain,
+                        "ruler": {**ruler, "service": service}, "receive": {"enabled": True, "service": service},
+                        "query": {"stores": ["external-query:10901"], "dnsDiscovery": {
+                            "enabled": discovery, "sidecarsService": "prometheus", "sidecarsNamespace": "prom-metrics",
+                        }},
+                    })
+                    expected = [explicit]
+                    if discovery:
+                        expected.append(f"--endpoint=dnssrv+_grpc._tcp.prometheus.prom-metrics.svc.{self.domain}")
+                        for component in ("ruler", "receive"):
+                            name = f"preview-thanos-{component}" + ("-headless" if headless else "")
+                            svc = docs["Service", name]
+                            self.assertEqual(svc["metadata"]["namespace"], "observability")
+                            expected.append(f"--endpoint=dnssrv+_grpc._tcp.{self.service_dns(svc)}")
+                    self.assertCountEqual(self.query_endpoints(docs), expected)
+
+    def test_query_discovers_store_gateway_services(self):
+        cases = (
+            # sharded, headless, discovery, endpoint group
+            (False, False, True, False), (False, True, True, True), (False, False, False, False),
+            (True, False, True, False), (True, False, False, False), (True, False, True, True),
+        )
+        for sharded, headless, discovery, group in cases:
+            with self.subTest(sharded=sharded, headless=headless, discovery=discovery, group=group):
+                docs = render({
+                    "namespaceOverride": "observability", "clusterDomain": self.domain,
+                    "query": {"dnsDiscovery": {"enabled": discovery}},
+                    "storegateway": {"enabled": True, "useEndpointGroup": group,
+                                     "service": {"additionalHeadless": headless, "ports": {"grpc": 19001}},
+                                     "sharded": {"enabled": sharded, "hashPartitioning": {"shards": 2}}},
+                })
+                expected = []
+                if discovery or sharded:
+                    suffixes = ("-0", "-1") if sharded else ("-headless" if headless else "",)
+                    for suffix in suffixes:
+                        service = docs["Service", "preview-thanos-storegateway" + suffix]
+                        self.assertEqual(service["metadata"]["namespace"], "observability")
+                        host = self.service_dns(service)
+                        port = next(p["port"] for p in service["spec"]["ports"] if p["name"] == "grpc")
+                        if group:
+                            expected.append(f"--endpoint-group={host}:{port}")
+                        elif discovery:
+                            expected.append(f"--endpoint=dnssrv+_grpc._tcp.{host}")
+                        else:
+                            expected.append(f"--endpoint={host}:{port}")
+                self.assertCountEqual(self.query_endpoints(docs), expected)
+
+    def test_receive_hashring_uses_the_receive_pod_dns(self):
+        for mode, headless in (("standalone", True), ("dual-mode", True), ("standalone", False)):
+            with self.subTest(mode=mode, headless=headless):
+                name = "preview-thanos-receive"
+                docs = render({
+                    "namespaceOverride": "observability", "clusterDomain": self.domain,
+                    "receive": {"enabled": True, "mode": mode, "replicaCount": 2 if headless else 1,
+                                "service": {"additionalHeadless": headless}},
+                    "receiveDistributor": {"enabled": mode == "dual-mode"},
+                })
+                sts = docs["StatefulSet", name]
+                container = self.main_container(sts)
+                ports = {p["name"]: p["containerPort"] for p in container["ports"]}
+                expected_hosts = ["127.0.0.1"]
+                if headless:
+                    service = docs["Service", sts["spec"]["serviceName"]]
+                    self.assertEqual(service["metadata"]["namespace"], sts["metadata"]["namespace"])
+                    expected_hosts = [f"{name}-{i}.{self.service_dns(service)}" for i in range(2)]
+                ring = json.loads(docs["ConfigMap", name]["data"]["hashrings.json"])
+                self.assertEqual(ring, [{"endpoints": [
+                    {"address": f"{host}:{ports['grpc']}", "capnproto_address": f"{host}:{ports['capnproto']}"}
+                    for host in expected_hosts
+                ]}])
+
+    def test_service_monitors_select_services_in_their_namespace(self):
+        components = ("bucketweb", "compactor", "query", "query-frontend", "receive",
+                      "receive-distributor", "ruler", "storegateway")
+        for override, monitor_namespace in (("", ""), ("observability", ""), ("observability", "monitors")):
+            docs = render({
+                "namespaceOverride": override, "ruler": operator(), "receiveDistributor": {"enabled": True},
+                "receive": {"enabled": True, "mode": "dual-mode", "service": {"additionalHeadless": True}},
+                **{name: {"enabled": True} for name in ("bucketweb", "compactor", "queryFrontend", "storegateway")},
+                "metrics": {"enabled": True, "serviceMonitor": {"enabled": True, "namespace": monitor_namespace}},
+            })
+            for component in components:
+                with self.subTest(component=component, override=override, monitor_namespace=monitor_namespace):
+                    monitor = docs["ServiceMonitor", f"preview-thanos-{component}"]
+                    self.assertEqual(monitor["metadata"]["namespace"], monitor_namespace or "monitoring")
+                    spec = monitor["spec"]
+                    labels = spec["selector"]["matchLabels"]
+                    service_namespaces = {doc["metadata"]["namespace"] for (kind, _), doc in docs.items()
+                                          if kind == "Service" and all(doc["metadata"]["labels"].get(k) == v
+                                                                       for k, v in labels.items())}
+                    self.assertEqual(service_namespaces, {override or "monitoring"})
+                    self.assertEqual(spec["namespaceSelector"]["matchNames"], list(service_namespaces))
+
+    def test_default_alert_link_uses_the_query_service_namespace(self):
+        native = {"enabled": True, "config": "groups: []", "alertmanagers": ["http://alerts:9093"]}
+        for ruler in (native, operator()):
+            with self.subTest(operator="operator" in ruler):
+                docs = render({"namespaceOverride": "observability", "clusterDomain": self.domain, "ruler": ruler})
+                service = docs["Service", "preview-thanos-query"]
+                port = next(p["port"] for p in service["spec"]["ports"] if p["name"] == "http")
+                url = f"http://{self.service_dns(service)}:{port}"
+                flag = f"--alert.query-url={url}"
+                query = docs["Deployment", "preview-thanos-query"]
+                self.assertIn(flag, self.main_container(query)["args"])
+                if "operator" in ruler:
+                    self.assertEqual(docs[RULER]["spec"]["alertQueryUrl"], url)
+                else:
+                    self.assertIn(flag, self.main_container(docs["StatefulSet", NAME])["args"])
+
+    def test_helm_notes_point_to_the_query_service_namespace(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            chart = Path(tmp) / "thanos"
+            source = ROOT / CHART
+            if source.is_dir():
+                shutil.copytree(source, chart)
+            else:
+                with tarfile.open(source) as archive:
+                    archive.extractall(tmp, filter="data")
+            # helm template omits NOTES.txt from its output. Render the original template through a test-only manifest.
+            (chart / "templates" / "rendered-notes.yaml").write_text(
+                'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: rendered-notes\ndata:\n  text: |\n'
+                '    {{- include "thanos/templates/NOTES.txt" . | nindent 4 }}\n', encoding="utf-8",
+            )
+            for service_type in ("ClusterIP", "NodePort", "LoadBalancer"):
+                with self.subTest(service_type=service_type):
+                    values = {"namespaceOverride": "observability", "clusterDomain": self.domain,
+                              "query": {"service": {"type": service_type}}}
+                    docs = parse(helm(values, "--show-only", "templates/rendered-notes.yaml",
+                                      "--show-only", "templates/query/service.yaml", chart=str(chart)))
+                    service = docs["Service", "preview-thanos-query"]
+                    name, namespace = service["metadata"]["name"], service["metadata"]["namespace"]
+                    notes = docs["ConfigMap", "rendered-notes"]["data"]["text"]
+                    self.assertIn(self.service_dns(service), notes)
+                    commands = [line for line in notes.splitlines() if "kubectl " in line and name in line]
+                    self.assertTrue(commands)
+                    for command in commands:
+                        self.assertIn(f"--namespace {namespace} ", command)
 
 
 if __name__ == "__main__":

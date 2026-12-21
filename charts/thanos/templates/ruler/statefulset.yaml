@@ -162,7 +162,7 @@ spec:
             - --alertmanagers.config-file=/conf/alertmanagers/alertmanagers_config.yml
             {{- end }}
             {{- if and .Values.query.enabled .Values.ruler.dnsDiscovery.enabled }}
-            - --query=dnssrv+_http._tcp.{{ include "thanos.query.fullname" . }}.{{ .Release.Namespace }}.svc.{{ .Values.clusterDomain }}
+            - --query=dnssrv+_http._tcp.{{ include "thanos.query.fullname" . }}.{{ include "common.names.namespace" . }}.svc.{{ .Values.clusterDomain }}
             {{- end }}
             - --alert.query-url={{- template "thanos.ruler.queryURL" .}}
             - --label={{ .Values.ruler.replicaLabel }}="$(POD_NAME)"

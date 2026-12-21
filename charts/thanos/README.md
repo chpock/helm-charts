@@ -20,6 +20,11 @@ helm install monitoring charts/thanos --namespace monitoring --create-namespace
 
 The first command fetches `common` and `minio` at the versions recorded in `Chart.lock`. The second lets you inspect the manifests without installing them. To supply your own settings, pass `-f my-values.yaml` to both `template` and `install`. Use `helm show values charts/thanos` to read the defaults and parameter descriptions.
 
+## Overriding the component namespace
+
+When `namespaceOverride` differs from Helm's `--namespace`, generated discovery addresses, the generated Receive hashring, the default internal alert link, and the Query connection details in Helm's notes use the namespace of the target components.
+ServiceMonitors also look for Services in that namespace. The monitors themselves still live in `metrics.serviceMonitor.namespace`, or in the Helm release namespace if that setting is empty.
+
 ## Prometheus Operator-managed Ruler
 
 Set `ruler.enabled: true` to enable the file-based Ruler.

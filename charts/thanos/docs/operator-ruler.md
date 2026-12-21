@@ -106,10 +106,10 @@ ruler:
 
 - By default, the Ruler uses DNS discovery of the chart's HTTP Query Service. `ruler.dnsDiscovery.enabled: false` disables discovery in this direction only. Use `ruler.queries` for explicit evaluation endpoints.
   If Query needs client credentials or a custom CA, set `ruler.operator.spec.queryConfig` to a Secret name and key in the Ruler's namespace. Leave `ruler.queries` empty and disable DNS discovery if it would find an endpoint.
-  Use explicit Query endpoints if `namespaceOverride` differs from the release namespace, since the automatic address uses the release namespace.
+  The automatic address uses the Query Service namespace, including `namespaceOverride`.
 - `ruler.queryURL` sets the link in alerts, not the endpoint for evaluation. Both backends use the same URL derivation, including Query Frontend overrides.
   For automatic alert links from an HTTPRoute, put a concrete, literal Query Frontend hostname first.
-  The default internal link assumes HTTP, the Helm release namespace and the untruncated Query Service name. Set `ruler.queryURL` if these assumptions do not match and no Query Frontend override applies.
+  The default internal link uses the Query Service namespace but still assumes HTTP and an untruncated Query Service name. Set `ruler.queryURL` if those assumptions do not match and no Query Frontend override applies.
 - Both backends require exactly one of `ruler.alertmanagers` (URLs) and `ruler.alertmanagersConfig` (configuration in a chart-managed Secret).
 - Both backends require `objstoreConfig` or `existingObjstoreSecret`. The Operator backend uses the same Secret name and key.
 - A nonempty `ruler.operator.spec.remoteWrite` list runs Ruler in stateless mode. The chart rejects this setting for Thanos versions below `0.24.0`.
@@ -136,8 +136,7 @@ Use the actual `ThanosRuler` name, which may differ from the Service name.
 The chart shortens long CR names so the Operator can append its rule-volume suffix within Kubernetes' name limit.
 
 Query can discover the Ruler's gRPC endpoint for the Rules API using `query.dnsDiscovery.enabled`; it uses the additional headless Service when enabled.
-The SRV address uses Helm's release namespace.
-If `namespaceOverride` moves the Service to a different namespace, Query's automatic Ruler discovery will look in the wrong namespace.
+The SRV address uses the selected Service's namespace, including `namespaceOverride`.
 HTTPRoute points to the main client Service by its rendered name.
 Ingress uses the untruncated Service name for the main host and `extraHosts`.
 If the chart truncates the Service name, those Ingress rules reference a Service name that the chart does not create.
@@ -149,8 +148,7 @@ Other `ThanosRuler` objects sharing this Service must also use `http` for the Se
 Set `metrics.enabled` and `metrics.serviceMonitor.enabled` to scrape the main Service.
 Install the `ServiceMonitor` CRD and configure Prometheus to select the monitor.
 The monitor uses the usual chart selector plus a reserved `chpock.github.io/ruler-monitor` label to select the main Service and exclude the Operator's governing Service.
-The monitor looks for Services in the Helm release namespace.
-If `namespaceOverride` moves the Ruler Service to another namespace, the monitor does not find it.
+The monitor looks for the Service in its namespace, including `namespaceOverride`. Use `metrics.serviceMonitor.namespace` to place the monitor itself in a different namespace.
 The monitor can also miss the Service if you override an identity label that its selector still expects.
 
 The monitor uses the Service's `http` port.

@@ -420,7 +420,7 @@ Return the queryURL used by Thanos Ruler.
 {{- else if .Values.ruler.queryURL -}}
     {{- printf "%s" (tpl .Values.ruler.queryURL $) -}}
 {{- else -}}
-    {{- printf "http://%s-query.%s.svc.%s:%d" (include "common.names.fullname" . ) .Release.Namespace .Values.clusterDomain (int  .Values.query.service.ports.http) -}}
+    {{- printf "http://%s-query.%s.svc.%s:%d" (include "common.names.fullname" . ) (include "common.names.namespace" .) .Values.clusterDomain (int  .Values.query.service.ports.http) -}}
 {{- end -}}
 {{- end -}}
 
@@ -835,7 +835,7 @@ Usage:
 {{ include "thanos.receive.podFqdn" (dict "root" . "extra" $suffix ) }}
 */}}
 {{- define "thanos.receive.podFqdn" -}}
-{{- printf "%s-receive-%d.%s-receive-headless.%s.svc.%s" (include "common.names.fullname" .root ) .extra (include "common.names.fullname" .root ) .root.Release.Namespace .root.Values.clusterDomain -}}
+{{- printf "%s-receive-%d.%s-receive-headless.%s.svc.%s" (include "common.names.fullname" .root ) .extra (include "common.names.fullname" .root ) (include "common.names.namespace" .root) .root.Values.clusterDomain -}}
 {{- end -}}
 
 {{/* Returns a proper configuration when no config is specified
