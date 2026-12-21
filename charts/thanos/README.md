@@ -16,7 +16,10 @@ For a version listed on the [GitHub Releases page](https://github.com/chpock/hel
 
 ## Installing from source
 
-Use Helm 3.8 or later and Kubernetes 1.23 or later. Components that use persistent volumes need suitable storage. The cluster also needs access to the container images of the components you enable. Docker Hub returned HTTP 404 for an anonymous request for the default image manifest, `docker.io/bitnami/thanos:0.39.2-debian-12-r2`. Building the chart does not pull that image. Before deploying, verify access from your cluster and configure an accessible, compatible image under `image` in your values file if necessary.
+Use Kubernetes 1.23 or later.
+Use Helm 3.8 or later for the default installation or file-based Ruler. For Operator-managed Ruler, check [the Helm and Operator requirements](docs/operator-ruler.md#enable-the-backend).
+
+Components that use persistent volumes need suitable storage. The cluster also needs access to the container images of the components you enable. Docker Hub returned HTTP 404 for an anonymous request for the default image manifest, `docker.io/bitnami/thanos:0.39.2-debian-12-r2`. Building the chart does not pull that image. Before deploying, verify access from your cluster and configure an accessible, compatible image under `image` in your values file if necessary.
 
 From the root of this repository:
 

@@ -11,6 +11,7 @@ The Operator must watch the Ruler's namespace and the namespaces that contain it
 The chart does not install the Operator or its CRDs.
 The mapping in this guide was checked against Prometheus Operator v0.93.1 and Thanos v0.39.2.
 Use a CRD and Operator that support the fields you enable.
+Helm `3.8.0` cannot render this backend. Use a recent Helm version, such as `3.18.6` or `4.3.2`, which were both tested.
 
 | `ruler.enabled` | `ruler.operator.enabled` | Result |
 | --- | --- | --- |

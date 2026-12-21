@@ -2,13 +2,20 @@
 
 ## Unreleased
 
-- Add an opt-in Prometheus Operator backend for Thanos Ruler. Set `ruler.operator.enabled: true` alongside `ruler.enabled: true` to select `PrometheusRule` objects while reusing common Ruler settings and the chart's client Service.
+## 18.1.0
+
+This chart release keeps Thanos at `0.39.2` and adds an optional Prometheus Operator backend for Ruler.
+Review the upgrade notes below before upgrading an existing release, especially if you use custom Query web settings, Ruler file-specific render commands, or restrictive NetworkPolicies.
+
+- Add an opt-in Prometheus Operator backend for Thanos Ruler. Set `ruler.operator.enabled: true` alongside `ruler.enabled: true` to enable it while reusing common Ruler settings and the chart's client Service.
+  Install Prometheus Operator and the `ThanosRuler` and `PrometheusRule` CRDs first. Set `ruler.operator.spec.ruleSelector` to select your rules; the default `null` selects none.
   Both backends use the same required chart-level object storage and Alertmanager settings.
   `ruler.operator.spec` accepts only the additional Operator settings listed in `values.yaml`.
   The chart sets the Operator's HTTP port name to `http` to match the file-based backend.
   Changes to web and remote write settings trigger a Pod rollout under `RollingUpdate`.
   The chart rejects nonempty remote write settings for Thanos versions below `0.24.0`.
-- The file-based backend remains the default. See [Operator-managed Ruler](docs/operator-ruler.md) for supported settings and migration limits.
+- The file-based backend remains the default. See [Operator-managed Ruler](https://github.com/chpock/helm-charts/blob/release/thanos/18.1.0/charts/thanos/docs/operator-ruler.md) for supported settings and migration limits.
+  Helm `3.8.0` cannot render the Operator backend. This backend was tested with Helm `3.18.6` and `4.3.2`.
 - Roll both Ruler backends under `RollingUpdate` when the chart-managed `ruler.alertmanagersConfig` changes, so the Pods use the updated destinations.
   The first upgrade adds the checksum and rolls Pods that use this setting. With `OnDelete`, replace the Pods manually.
   In this configuration mode, Helm renders the Secret and Ruler workload from `templates/ruler/secret.yaml`; update any file-specific render commands.
@@ -23,11 +30,11 @@
   This includes manual connections to a distributor whose listener differs from its declared `grpc` port.
 - Fix invalid client label keys in restrictive NetworkPolicies for long component names.
   For component names of 57 to 63 characters, add `thanos-client.chpock.github.io/<fullname>: "true"` to client Pods that rely on the label rule.
-  Shorter names keep their existing keys. See [NetworkPolicy client labels](docs/network-policies.md) for the exact keys and downgrade limits.
+  Shorter names keep their existing keys. See [NetworkPolicy client labels](https://github.com/chpock/helm-charts/blob/release/thanos/18.1.0/charts/thanos/docs/network-policies.md) for the exact keys and downgrade limits.
 - Fix the Ruler Ingress backend for the main host and `extraHosts` when the chart shortens the Ruler Service name. This applies to both Ruler backends.
 - Native Ruler no longer adds an automatic HTTP Query endpoint when custom HTTP server configuration is set, matching Operator mode.
-  Before upgrading such a native release, set `ruler.queries` or supply a Query client configuration, even if the custom server configuration still serves plain HTTP.
-  See [Query client configuration](docs/operator-ruler.md#query-client-configuration).
+  If your native Ruler relied on automatic discovery with those settings, set `ruler.queries` or supply a Query client configuration before upgrading, even if your server still uses plain HTTP.
+  See [Query client configuration](https://github.com/chpock/helm-charts/blob/release/thanos/18.1.0/charts/thanos/docs/operator-ruler.md#query-client-configuration).
 - Emit each label once on both Ruler Services and the ServiceMonitor, including its target selector, so custom labels no longer produce invalid YAML.
   Preserve chart-managed Service markers and existing explicit target selector overrides.
   Ruler selector templates must return a label mapping without YAML document markers. A null or empty result keeps the default selector.
