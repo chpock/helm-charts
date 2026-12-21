@@ -49,6 +49,9 @@
   The chart does not automatically load `files/conf/objstore.yml`.
 - Correct the missing rules configuration error for file-based Ruler to list only `ruler.config` and `ruler.existingConfigmap`.
   The chart does not automatically load `files/conf/ruler.yml`.
+- Correct the component label on the file-based Thanos Ruler HorizontalPodAutoscaler from `receive` to `ruler`.
+  Update filters for this autoscaler to use `app.kubernetes.io/component=ruler`.
+  The scale target and settings are unchanged.
 
 ## 18.0.0
 

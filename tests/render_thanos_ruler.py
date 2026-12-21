@@ -89,6 +89,24 @@ class RulerRenderContracts(unittest.TestCase):
         for kind in ("Service", "ServiceAccount", "PodDisruptionBudget", "NetworkPolicy"):
             self.assertIn((kind, NAME), managed)
 
+    def test_native_ruler_hpa_has_ruler_component_label(self):
+        autoscaling = {"enabled": True, "minReplicas": 1, "maxReplicas": 3, "targetCPU": 70}
+        docs = render({
+            "ruler": {"enabled": True, "config": "groups: []", "alertmanagers": ["http://alerts:9093"],
+                      "autoscaling": autoscaling},
+            "receive": {"enabled": True, "mode": "dual-mode", "existingConfigmap": "receive-hashring",
+                        "autoscaling": autoscaling},
+        })
+        component = "app.kubernetes.io/component"
+        for name, expected in ((NAME, "ruler"), ("preview-thanos-receive", "receive")):
+            with self.subTest(component=expected):
+                hpa = docs["HorizontalPodAutoscaler", name]
+                workload = docs["StatefulSet", name]
+                self.assertEqual(hpa["spec"]["scaleTargetRef"], {
+                    "apiVersion": workload["apiVersion"], "kind": "StatefulSet", "name": name,
+                })
+                self.assertEqual(hpa["metadata"]["labels"][component], expected)
+
     def test_both_ruler_backends_require_chart_object_storage(self):
         cases = {
             "native": {"enabled": True, "config": "groups: []", "alertmanagers": ["http://alerts:9093"]},
