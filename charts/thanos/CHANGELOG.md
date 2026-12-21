@@ -18,6 +18,9 @@
 - In both Ruler backends, restricted egress rules for Query and Query Frontend match the destination Pod labels, including custom name and instance labels.
 - Allow restricted Query egress to the Ruler's gRPC Pod port in either backend when automatic Ruler discovery is enabled.
 - Allow gRPC ingress on both Ruler backends from automatically discovering Query Pods whose name or instance labels differ from the shared chart labels.
+- With restricted Query egress, allow only TCP on the named `grpc` Pod port in the Receive rule, instead of all TCP ports on the selected Pods.
+  If you relied on access to a different TCP port, allow the actual listener port in `query.networkPolicy.extraEgress`.
+  This includes manual connections to a distributor whose listener differs from its declared `grpc` port.
 
 ## 18.0.0
 

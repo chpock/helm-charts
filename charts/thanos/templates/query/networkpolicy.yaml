@@ -76,8 +76,8 @@ spec:
     {{- if .Values.receive.enabled }}
     # Communicate with receive
     - ports:
-        - port: {{ .Values.queryFrontend.service.ports.grpc }}
-        - port: {{ .Values.queryFrontend.containerPorts.grpc }}
+        - port: grpc
+          protocol: TCP
       to:
         - podSelector:
             matchLabels: {{- include "common.labels.matchLabels" ( dict "customLabels" $podLabels "context" $ ) | nindent 14 }}

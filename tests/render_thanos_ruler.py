@@ -1106,5 +1106,60 @@ class NamespaceRenderContracts(unittest.TestCase):
                         self.assertIn(f"--namespace {namespace} ", command)
 
 
+class QueryNetworkPolicyRenderContracts(unittest.TestCase):
+    def test_receive_egress_uses_only_the_grpc_pod_port(self):
+        policy_key = "NetworkPolicy", "preview-thanos-query"
+        extra = {"ports": [{"port": 8443}], "to": [{"ipBlock": {"cidr": "192.0.2.0/24"}}]}
+        network_policy = {"allowExternalEgress": False, "extraEgress": [extra]}
+        query = {"networkPolicy": network_policy}
+        control = render({"query": query})[policy_key]["spec"]
+        self.assertIn(extra, control["egress"])
+
+        for mode, headless in (("standalone", False), ("standalone", True), ("dual-mode", False)):
+            kind, suffix = ("Deployment", "-distributor") if mode == "dual-mode" else ("StatefulSet", "")
+            for custom in (False, True):
+                with self.subTest(mode=mode, headless=headless, custom=custom):
+                    receive = {"enabled": True, "mode": mode, "service": {"additionalHeadless": headless}}
+                    if custom:
+                        receive["service"] = {"additionalHeadless": headless, "ports": {"grpc": 12001}}
+                        receive["containerPorts"] = {"grpc": 13001}
+                    docs = render({"query": query, "receive": receive})
+                    workload = docs[kind, f"preview-thanos-receive{suffix}"]["spec"]
+                    pod = workload["template"]["spec"]
+                    service_name = "preview-thanos-receive" + ("-headless" if headless else "")
+                    service_ports = docs["Service", service_name]["spec"]["ports"]
+                    service_grpc = next(port for port in service_ports if port["name"] == "grpc")
+                    grpc = next(port for port in pod["containers"][0]["ports"]
+                                if port["name"] == service_grpc["targetPort"])
+                    if custom and mode == "standalone":
+                        self.assertNotEqual(service_grpc["port"], grpc["containerPort"])
+
+                    policy = docs[policy_key]["spec"]
+                    added = [rule for rule in policy["egress"] if rule not in control["egress"]]
+                    self.assertEqual(len(added), 1)
+                    rule = added[0]
+                    self.assertEqual([r for r in policy["egress"] if r is not rule], control["egress"])
+                    self.assertEqual(rule["to"], [{"podSelector": workload["selector"]}])
+                    self.assertEqual([(p.get("port"), p.get("protocol", "TCP")) for p in rule["ports"]],
+                                     [(grpc["name"], grpc["protocol"])])
+
+    def test_receive_egress_keeps_existing_scope(self):
+        policy_key = "NetworkPolicy", "preview-thanos-query"
+        receive = {"enabled": True}
+        restrictive = {"allowExternalEgress": False}
+        automatic = render({"receive": receive, "query": {"networkPolicy": restrictive}})[policy_key]
+        explicit = render({"receive": receive, "query": {"dnsDiscovery": {"enabled": False},
+                          "stores": ["preview-thanos-receive:10901"], "networkPolicy": restrictive}})[policy_key]
+        self.assertEqual(explicit, automatic)
+
+        for policy in ({"enabled": False, **restrictive}, {"allowExternalEgress": True}):
+            with self.subTest(policy=policy):
+                docs = render({"receive": receive, "query": {"networkPolicy": policy}})
+                if policy.get("enabled") is False:
+                    self.assertNotIn(policy_key, docs)
+                else:
+                    self.assertEqual(docs[policy_key]["spec"]["egress"], [{}])
+
+
 if __name__ == "__main__":
     unittest.main()
