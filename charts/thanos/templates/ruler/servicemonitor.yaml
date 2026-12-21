@@ -21,8 +21,7 @@ metadata:
   name: {{ include "thanos.ruler.fullname" . }}
   namespace: {{ default .Release.Namespace .Values.metrics.serviceMonitor.namespace | quote }}
   {{- $labels := include "common.tplvalues.merge" ( dict "values" ( list .Values.metrics.serviceMonitor.labels .Values.commonLabels ) "context" . ) }}
-  labels: {{- include "common.labels.standard" ( dict "customLabels" $labels "context" $ ) | nindent 4 }}
-    app.kubernetes.io/component: ruler
+  labels: {{- include "thanos.ruler.labels" ( dict "customLabels" $labels "context" $ ) | nindent 4 }}
   {{- if .Values.commonAnnotations }}
   annotations: {{- include "common.tplvalues.render" ( dict "value" .Values.commonAnnotations "context" $ ) | nindent 4 }}
   {{- end }}
@@ -54,17 +53,22 @@ spec:
     matchNames:
       - {{ include "common.names.namespace" . | quote }}
   selector:
-    matchLabels: {{- include "common.labels.matchLabels" ( dict "customLabels" .Values.commonLabels "context" $ ) | nindent 6 }}
-      app.kubernetes.io/component: ruler
-      {{- if $operator }}
-      {{- include "thanos.servicemonitor.matchLabels" . | nindent 6 }}
-      {{- with .Values.metrics.serviceMonitor.selector }}
-        {{- with omit (include "common.tplvalues.render" (dict "value" . "context" $) | fromYaml) "chpock.github.io/ruler-monitor" }}
-          {{- toYaml . | nindent 6 }}
-        {{- end }}
-      {{- end }}
-      {{- include "thanos.ruler.operator.monitorSelector" . | nindent 6 }}
-      {{- else }}
-      {{- include "thanos.servicemonitor.selector" . | nindent 6 }}
-      {{- end }}
+    {{- $selector := include "common.labels.matchLabels" (dict "customLabels" .Values.commonLabels "context" $) | fromYaml }}
+    {{- $_ := set $selector "app.kubernetes.io/component" "ruler" }}
+    {{- $selector = mergeOverwrite $selector (include "thanos.servicemonitor.matchLabels" . | fromYaml) }}
+    {{- $renderedSelector := include "common.tplvalues.render" (dict "value" .Values.metrics.serviceMonitor.selector "context" $) }}
+    {{- /* Decode as a nested value to distinguish a parse error from a custom label named Error. */}}
+    {{- $parsed := fromYaml (printf "selector:%s" (nindent 2 $renderedSelector)) }}
+    {{- if not (hasKey $parsed "selector") }}
+      {{- fail (printf "metrics.serviceMonitor.selector must render to a YAML mapping: %s" $parsed.Error) }}
+    {{- end }}
+    {{- if kindIs "map" $parsed.selector }}
+      {{- $selector = mergeOverwrite $selector $parsed.selector }}
+    {{- else if ne $parsed.selector nil }}
+      {{- fail "metrics.serviceMonitor.selector must render to a YAML mapping" }}
+    {{- end }}
+    {{- if $operator }}
+      {{- $selector = mergeOverwrite (omit $selector "chpock.github.io/ruler-monitor") (include "thanos.ruler.operator.monitorSelector" . | fromYaml) }}
+    {{- end }}
+    matchLabels: {{- toYaml $selector | nindent 6 }}
 {{- end }}

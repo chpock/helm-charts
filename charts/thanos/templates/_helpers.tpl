@@ -107,6 +107,12 @@ Return the proper Thanos compactor fullname
 {{- end -}}
 {{- end -}}
 
+{{/* Standard metadata labels with the fixed Ruler component label. */}}
+{{- define "thanos.ruler.labels" -}}
+{{- $labels := include "common.labels.standard" . | fromYaml -}}
+{{- set $labels "app.kubernetes.io/component" "ruler" | toYaml -}}
+{{- end -}}
+
 {{/* Match the Pods of this release's Ruler. */}}
 {{- define "thanos.ruler.selector" -}}
 {{- if include "thanos.ruler.operator.enabled" . -}}

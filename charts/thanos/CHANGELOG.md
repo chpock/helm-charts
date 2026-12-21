@@ -28,6 +28,9 @@
 - Native Ruler no longer adds an automatic HTTP Query endpoint when custom HTTP server configuration is set, matching Operator mode.
   Before upgrading such a native release, set `ruler.queries` or supply a Query client configuration, even if the custom server configuration still serves plain HTTP.
   See [Query client configuration](docs/operator-ruler.md#query-client-configuration).
+- Emit each label once on both Ruler Services and the ServiceMonitor, including its target selector, so custom labels no longer produce invalid YAML.
+  Preserve chart-managed Service markers and existing explicit target selector overrides.
+  Ruler selector templates must return a label mapping without YAML document markers. A null or empty result keeps the default selector.
 
 ## 18.0.0
 

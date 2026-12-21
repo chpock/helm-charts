@@ -1,6 +1,7 @@
 """Use THANOS_CHART for a package or run `helm dependency build charts/thanos` first. Requires Helm and yq v4."""
 
 import base64
+from collections import Counter
 import hashlib
 import json
 import os
@@ -40,6 +41,19 @@ def parse(result):
             raise AssertionError(f"Duplicate rendered resource: {key}")
         resources[key] = doc
     return resources
+
+
+def label_mapping(result, kind, name, path):
+    expression = f'select(.kind == "{kind}" and .metadata.name == "{name}") | {path}'
+    raw = subprocess.check_output(["yq", "-o=json", "-I=0", expression, "-"], input=result.stdout, text=True)
+
+    def unique_keys(pairs):
+        duplicates = sorted(key for key, count in Counter(key for key, _ in pairs).items() if count > 1)
+        if duplicates:
+            raise AssertionError(f"Duplicate YAML keys in {kind} {name} {path}: {duplicates}")
+        return dict(pairs)
+
+    return json.loads(raw, object_pairs_hook=unique_keys)
 
 
 def operator(spec=None, **ruler):
@@ -486,6 +500,96 @@ class RulerRenderContracts(unittest.TestCase):
                 self.assertFalse(all(headless["metadata"]["labels"].get(k) == v for k, v in
                                      monitor["selector"]["matchLabels"].items()))
                 self.assertEqual(docs["PodDisruptionBudget", name]["spec"]["selector"]["matchLabels"]["thanos-ruler"], name)
+
+    def test_ruler_services_and_monitor_emit_unique_label_keys(self):
+        component = "app.kubernetes.io/component"
+        marker = "prometheus-operator/monitor"
+        operator_marker = "chpock.github.io/ruler-monitor"
+        instance = "app.kubernetes.io/instance"
+        common = {component: "common-component", operator_marker: "common-marker", "custom": "common"}
+        service = {component: "service-component", marker: "false", operator_marker: "service-marker",
+                   "custom": "{{ base .Template.Name }}", "service-only": "keep"}
+        monitor = {component: "monitor-component", "custom": "monitor"}
+        selector = {component: "other-component", marker: "false", operator_marker: "user-marker",
+                    instance: "", "custom": "{{ .Release.Name }}"}
+        backends = (
+            (False, {"enabled": True, "config": "groups: []", "alertmanagers": ["http://alerts:9093"]}),
+            (True, operator()),
+        )
+        for managed, ruler in backends:
+            for metrics, service_monitor in ((True, True), (False, True), (True, False)):
+                with self.subTest(operator=managed, metrics=metrics, service_monitor=service_monitor):
+                    result = helm({"commonLabels": common,
+                                   "ruler": {**ruler, "service": {"labels": service, "additionalHeadless": True}},
+                                   "metrics": {"enabled": metrics, "serviceMonitor": {
+                                       "enabled": service_monitor, "labels": monitor, "selector": selector}}})
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    active = metrics and service_monitor
+                    expected = {
+                        ("Service", NAME, ".metadata.labels"): {
+                            component: "ruler", marker: "true" if active else "false",
+                            operator_marker: NAME if managed and active else None if managed else "service-marker",
+                            "custom": "service.yaml", "service-only": "keep",
+                        },
+                        ("Service", NAME + "-headless", ".metadata.labels"): {
+                            component: "ruler", marker: None, operator_marker: None if managed else "common-marker",
+                            "custom": "common", "service-only": None,
+                        },
+                    }
+                    if active:
+                        expected["ServiceMonitor", NAME, ".metadata.labels"] = {
+                            component: "ruler", "custom": "monitor", operator_marker: "common-marker",
+                        }
+                        expected["ServiceMonitor", NAME, ".spec.selector.matchLabels"] = {
+                            **selector, "custom": "preview", operator_marker: NAME if managed else "user-marker",
+                        }
+                    for target, labels in expected.items():
+                        with self.subTest(mapping=target):
+                            actual = label_mapping(result, *target)
+                            for key, value in labels.items():
+                                if value is None:
+                                    self.assertNotIn(key, actual)
+                                else:
+                                    self.assertEqual(actual[key], value, key)
+                    if not active:
+                        self.assertNotIn(("ServiceMonitor", NAME), parse(result))
+
+    def test_ruler_monitor_selector_accepts_a_templated_mapping(self):
+        selector = 'app.kubernetes.io/instance: "{{ .Release.Name }}-custom"\nError: keep\n'
+        for ruler in ({"enabled": True, "config": "groups: []", "alertmanagers": ["http://alerts:9093"]},
+                      operator()):
+            with self.subTest(operator="operator" in ruler):
+                result = helm({"ruler": ruler, "metrics": {"enabled": True, "serviceMonitor": {
+                    "enabled": True, "selector": selector,
+                }}})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                labels = label_mapping(result, "ServiceMonitor", NAME, ".spec.selector.matchLabels")
+                self.assertEqual(labels["app.kubernetes.io/instance"], "preview-custom")
+                self.assertEqual(labels["Error"], "keep")
+                self.assertEqual(labels["prometheus-operator/monitor"], "true")
+
+    def test_ruler_monitor_selector_accepts_a_mapping_fragment_or_null(self):
+        values = {key: {"enabled": False} for key in ("query", "queryFrontend", "bucketweb", "compactor",
+                                                     "storegateway", "receive", "receiveDistributor")}
+        native = {"enabled": True, "config": "groups: []", "alertmanagers": ["http://alerts:9093"]}
+        target = ("ServiceMonitor", NAME, ".spec.selector.matchLabels")
+        for ruler in (native, operator()):
+            def render_selector(selector):
+                return helm({**values, "ruler": {**ruler, "queries": ["http://query:9090"]},
+                             "metrics": {"enabled": True, "serviceMonitor": {"enabled": True, "selector": selector}}})
+
+            default = label_mapping(render_selector({}), *target)
+            for selector in ('{{ "" }}', "# comment\n", "{{ `null` }}", "{}"):
+                with self.subTest(operator="operator" in ruler, selector=selector):
+                    result = render_selector(selector)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(label_mapping(result, *target), default)
+            for selector in ("---", "---\n{}", "Error: keep\n...", "Error: keep\n---\nother: keep",
+                             "label: [", "not-a-map", '""', False, 0, [], "false", "0", "[]"):
+                with self.subTest(operator="operator" in ruler, selector=selector):
+                    result = render_selector(selector)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("metrics.serviceMonitor.selector must render to a YAML mapping", result.stderr)
 
     def test_both_services_target_the_same_named_ports_in_both_modes(self):
         native = {"enabled": True, "config": "groups: []", "alertmanagers": ["http://alerts:9093"]}

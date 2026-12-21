@@ -15,12 +15,12 @@ metadata:
   {{- if $operator }}
     {{- $labels = omit (fromYaml $labels) "chpock.github.io/ruler-monitor" | toYaml }}
   {{- end }}
-  labels: {{- include "common.labels.standard" ( dict "customLabels" $labels "context" $ ) | nindent 4 }}
-    app.kubernetes.io/component: ruler
-    {{- include "thanos.servicemonitor.matchLabels" . | nindent 4 -}}
+  {{- $labels = include "thanos.ruler.labels" ( dict "customLabels" $labels "context" $ ) | fromYaml }}
+  {{- $labels = mergeOverwrite $labels (include "thanos.servicemonitor.matchLabels" . | fromYaml) }}
   {{- if and $operator .Values.metrics.enabled .Values.metrics.serviceMonitor.enabled }}
-    {{- include "thanos.ruler.operator.monitorSelector" . | nindent 4 }}
+    {{- $labels = mergeOverwrite $labels (include "thanos.ruler.operator.monitorSelector" . | fromYaml) }}
   {{- end }}
+  labels: {{- toYaml $labels | nindent 4 }}
   {{- if or .Values.ruler.service.annotations .Values.commonAnnotations }}
   {{- $annotations := include "common.tplvalues.merge" ( dict "values" ( list .Values.ruler.service.annotations .Values.commonAnnotations ) "context" . ) }}
   annotations: {{- include "common.tplvalues.render" ( dict "value" $annotations "context" $) | nindent 4 }}

@@ -4181,6 +4181,9 @@ ruler:
     ##
     externalTrafficPolicy: Cluster
     ## @param ruler.service.labels Extra labels for Thanos Ruler service
+    ## These labels override commonLabels on the main Service, except for the fixed app.kubernetes.io/component label.
+    ## With metrics and the ServiceMonitor enabled, the chart sets prometheus-operator/monitor to "true".
+    ## Operator mode also reserves chpock.github.io/ruler-monitor.
     ##
     labels: {}
     ## @param ruler.service.annotations Annotations for Thanos Ruler service
@@ -5516,6 +5519,7 @@ metrics:
     ##
     namespace: ""
     ## @param metrics.serviceMonitor.labels Extra labels for the ServiceMonitor
+    ## On the Ruler ServiceMonitor, these labels override commonLabels, except for the fixed Ruler component label.
     ##
     labels: {}
     ## @param metrics.serviceMonitor.jobLabel The name of the label on the target service to use as the job name in Prometheus
@@ -5537,8 +5541,10 @@ metrics:
     ## @param metrics.serviceMonitor.relabelings [array] Specify general relabeling
     ##
     relabelings: []
-    ## @param metrics.serviceMonitor.selector Prometheus instance selector labels
-    ## ref: https://github.com/bitnami/charts/tree/main/bitnami/prometheus-operator#prometheus-configuration
+    ## @param metrics.serviceMonitor.selector Labels used by ServiceMonitors to select Services to scrape
+    ## For Ruler, these labels override the default target selector, except for the reserved chpock.github.io/ruler-monitor label in Operator mode.
+    ## A Ruler selector template must render a label mapping without YAML document markers (--- or ...).
+    ## A null or empty result keeps the default selector.
     ##
     selector: {}
     ## @param metrics.serviceMonitor.extraParameters Any extra parameter to be added to the endpoint configured in the ServiceMonitor
