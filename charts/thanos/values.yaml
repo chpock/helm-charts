@@ -3774,6 +3774,16 @@ ruler:
   ## This controls evaluation (Ruler to Query), not discovery of Ruler by Query.
   dnsDiscovery:
     enabled: true
+  ## @param ruler.queries List of explicit Query endpoints used to evaluate rules in both Ruler modes
+  ## The chart adds these endpoints alongside the automatic Query endpoint when discovery provides one.
+  ## Set ruler.dnsDiscovery.enabled to false to omit the automatic endpoint.
+  ## The file-based Ruler ignores this list when nonempty ruler.args replaces its generated arguments.
+  ## Use ruler.queryURL for alert links, not for rule evaluation endpoints.
+  ## e.g.:
+  ## queries:
+  ##   - http://query.example.com:9090
+  ##
+  queries: []
   ## @param ruler.queryURL Thanos Query or Query Frontend base URL for alert links, separate from evaluation endpoints
   ## An eligible Query Frontend HTTPRoute hostname and an enabled Ingress URL override take precedence.
   ## Without an explicit URL or frontend override, the chart uses the Query Service only when it generates the Query arguments and web settings.
