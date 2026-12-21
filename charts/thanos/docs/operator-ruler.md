@@ -175,6 +175,8 @@ Use an address that matches the Query server certificate and configure trust for
 The chart does not infer an HTTPS evaluation endpoint.
 
 The chart's NetworkPolicies account for Operator Ruler Pod labels when allowing Ruler to query the chart's Query and when allowing Query to reach the Ruler.
+In both Ruler backends, restricted Ruler egress selects Query and Query Frontend using the name and instance labels of the destination Pods.
+If you use Helm template expressions for these labels, use values that resolve identically in the Pod templates, Services, and NetworkPolicies that share those labels.
 If you override identity labels on Query, Query Frontend or Ruler, check the peer selectors in restrictive policies against the destination or source Pods.
 Traffic from Query to Ruler also needs egress from Query. If Query's NetworkPolicy is enabled and `query.networkPolicy.allowExternalEgress` is `false`, use `query.networkPolicy.extraEgress` to allow gRPC traffic to the Ruler Pods selected by the chart Service.
 If the Ruler queries the chart's Query Frontend and that policy has `queryFrontend.networkPolicy.allowExternal: false`, use `queryFrontend.networkPolicy.extraIngress` to allow HTTP from the Ruler Pods.

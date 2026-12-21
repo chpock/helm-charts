@@ -567,6 +567,78 @@ class RulerRenderContracts(unittest.TestCase):
                         for peer in rule.get(side, [])) for rule in rules
             ), (side, label, port))
 
+    def test_restricted_ruler_egress_selects_the_destination_pods(self):
+        name = "app.kubernetes.io/name"
+        instance = "app.kubernetes.io/instance"
+        component = "app.kubernetes.io/component"
+        label_cases = (
+            ("defaults", {}, {}, {}, {}),
+            ("separate", {}, {name: "rules", instance: "rules-instance"},
+             {name: "evaluation", instance: "query-instance"}, {name: "frontend", instance: "frontend-instance"}),
+            ("overrides", {name: "shared-name", instance: "shared-instance"}, {},
+             {name: "{{ .Release.Name }}-evaluation"}, {instance: "frontend-instance"}),
+        )
+        for backend in (False, True):
+            for case, common, ruler_labels, query_labels, frontend_labels in label_cases:
+                docs = render({
+                    "commonLabels": common, "namespaceOverride": "observability",
+                    "ruler": {"enabled": True, "operator": {"enabled": backend},
+                              "config": "" if backend else "groups: []", "podLabels": ruler_labels,
+                              "alertmanagers": ["http://alerts:9093"], "networkPolicy": {"allowExternalEgress": False}},
+                    "query": {"podLabels": query_labels, "containerPorts": {"http": 19090, "grpc": 19091},
+                              "service": {"ports": {"http": 29090}}, "serviceGrpc": {"ports": {"grpc": 29091}}},
+                    "queryFrontend": {"enabled": True, "podLabels": frontend_labels,
+                                      "containerPorts": {"http": 39090}, "service": {"ports": {"http": 49090}}},
+                })
+                policy = docs["NetworkPolicy", NAME]
+                pods = {c: docs["Deployment", f"preview-thanos-{c}"] for c in ("query", "query-frontend")}
+                for target, deployment in pods.items():
+                    with self.subTest(operator=backend, labels=case, target=target):
+                        selector = deployment["spec"]["selector"]["matchLabels"]
+                        self.assertEqual(policy["metadata"]["namespace"], deployment["metadata"]["namespace"])
+                        labels = deployment["spec"]["template"]["metadata"]["labels"]
+                        self.assertTrue(all(labels.get(k) == v for k, v in selector.items()))
+                        rules = [rule for rule in policy["spec"]["egress"] if any(
+                            peer.get("podSelector", {}).get("matchLabels", {}).get(component) == target
+                            for peer in rule.get("to", []))]
+                        self.assertEqual(len(rules), 1)
+                        self.assertEqual(rules[0]["to"], [{"podSelector": {"matchLabels": selector}}])
+                        workload = deployment["spec"]["template"]["spec"]["containers"][0]
+                        service_names = [f"preview-thanos-{target}"]
+                        if target == "query":
+                            service_names.append("preview-thanos-query-grpc")
+                        ports = [p["containerPort"] for p in workload["ports"] if p["name"] in ("http", "grpc")]
+                        ports.extend(p["port"] for svc in service_names for p in docs["Service", svc]["spec"]["ports"])
+                        self.assertCountEqual([(p["port"], p.get("protocol", "TCP")) for p in rules[0]["ports"]],
+                                              [(port, "TCP") for port in ports])
+
+    def test_ruler_egress_respects_policy_and_destination_switches(self):
+        for backend in (False, True):
+            for enabled, allow_all, query, frontend in (
+                (False, False, True, True), (True, True, True, True),
+                (True, False, False, True), (True, False, True, False), (True, False, False, False),
+            ):
+                with self.subTest(operator=backend, enabled=enabled, allow_all=allow_all, query=query, frontend=frontend):
+                    docs = render({
+                        "ruler": {"enabled": True, "operator": {"enabled": backend},
+                                  "config": "" if backend else "groups: []", "queries": ["http://external-query:9090"],
+                                  "alertmanagers": ["http://alerts:9093"],
+                                  "networkPolicy": {"enabled": enabled, "allowExternalEgress": allow_all}},
+                        "query": {"enabled": query}, "queryFrontend": {"enabled": frontend},
+                    })
+                    if not enabled:
+                        self.assertNotIn(("NetworkPolicy", NAME), docs)
+                        continue
+                    egress = docs["NetworkPolicy", NAME]["spec"]["egress"]
+                    if allow_all:
+                        self.assertEqual(egress, [{}])
+                        continue
+                    peers = {peer.get("podSelector", {}).get("matchLabels", {}).get("app.kubernetes.io/component")
+                             for rule in egress for peer in rule.get("to", [])}
+                    targets = {component for component, active in (("query", query), ("query-frontend", frontend))
+                               if active}
+                    self.assertEqual(peers & {"query", "query-frontend"}, targets)
+
     def test_incompatible_native_inputs_fail_with_value_path(self):
         for path, values in [
             ("ruler.config", {"config": "groups: []"}),

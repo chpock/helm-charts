@@ -17,7 +17,6 @@ metadata:
   annotations: {{- include "common.tplvalues.render" ( dict "value" .Values.commonAnnotations "context" $ ) | nindent 4 }}
   {{- end }}
 spec:
-  {{- $podLabels := include "common.tplvalues.merge" ( dict "values" ( list .Values.ruler.podLabels .Values.commonLabels ) "context" . ) }}
   {{- $selector := include "thanos.ruler.selector" . }}
   podSelector:
     matchLabels: {{- $selector | nindent 6 }}
@@ -54,6 +53,7 @@ spec:
               app.kubernetes.io/instance: {{ .Release.Name }}            
     {{- end }}
     {{- if .Values.query.enabled }}
+    {{- $queryPodLabels := include "common.tplvalues.merge" ( dict "values" ( list .Values.query.podLabels .Values.commonLabels ) "context" . ) }}
     # Communicate with query
     - ports:
         - port: {{ .Values.query.service.ports.http }}
@@ -62,17 +62,18 @@ spec:
         - port: {{ .Values.query.containerPorts.grpc }}
       to:
         - podSelector:
-            matchLabels: {{- include "common.labels.matchLabels" ( dict "customLabels" $podLabels "context" $ ) | nindent 14 }}
+            matchLabels: {{- include "common.labels.matchLabels" ( dict "customLabels" $queryPodLabels "context" $ ) | nindent 14 }}
               app.kubernetes.io/component: query
     {{- end }}
     {{- if .Values.queryFrontend.enabled }}
+    {{- $frontendPodLabels := include "common.tplvalues.merge" ( dict "values" ( list .Values.queryFrontend.podLabels .Values.commonLabels ) "context" . ) }}
     # Communicate with query-frontend
     - ports:
         - port: {{ .Values.queryFrontend.service.ports.http }}
         - port: {{ .Values.queryFrontend.containerPorts.http }}
       to:
         - podSelector:
-            matchLabels: {{- include "common.labels.matchLabels" ( dict "customLabels" $podLabels "context" $ ) | nindent 14 }}
+            matchLabels: {{- include "common.labels.matchLabels" ( dict "customLabels" $frontendPodLabels "context" $ ) | nindent 14 }}
               app.kubernetes.io/component: query-frontend
 
     {{- end }}

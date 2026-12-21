@@ -15,6 +15,7 @@
 - Honor `namespaceOverride` in generated Query and Ruler discovery addresses, the generated Receive hashring, the default internal alert link, and the Query connection details in Helm's notes.
   If the corrected namespace changes the generated hashring, the chart also updates the Pod template checksum for Receive and Receive Distributor.
 - Make ServiceMonitors look for Services in their actual namespace. The namespace of the ServiceMonitor or PrometheusRule objects themselves does not change.
+- In both Ruler backends, restricted egress rules for Query and Query Frontend match the destination Pod labels, including custom name and instance labels.
 
 ## 18.0.0
 
