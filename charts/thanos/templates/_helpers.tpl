@@ -433,7 +433,7 @@ Return the Thanos Ruler configuration configmap.
 {{- end -}}
 
 {{/*
-Return the queryURL used by Thanos Ruler.
+Return the alert source URL used by Thanos Query and Ruler, if available.
 */}}
 {{- define "thanos.ruler.queryURL" -}}
 {{- if and .Values.queryFrontend.enabled .Values.queryFrontend.httpRoute.enabled -}}
@@ -442,8 +442,9 @@ Return the queryURL used by Thanos Ruler.
     {{- printf "%s://%s" (ternary "https" "http" .Values.queryFrontend.ingress.tls) (tpl .Values.queryFrontend.ingress.hostname .) -}}
 {{- else if .Values.ruler.queryURL -}}
     {{- printf "%s" (tpl .Values.ruler.queryURL $) -}}
-{{- else -}}
-    {{- printf "http://%s-query.%s.svc.%s:%d" (include "common.names.fullname" . ) (include "common.names.namespace" .) .Values.clusterDomain (int  .Values.query.service.ports.http) -}}
+{{- else if and .Values.query.enabled (not (or .Values.query.args .Values.httpConfig .Values.existingHttpConfigSecret)) -}}
+    {{- $scheme := ternary "https" "http" (not (empty .Values.https.enabled)) -}}
+    {{- printf "%s://%s.%s.svc.%s:%d" $scheme (include "thanos.query.fullname" .) (include "common.names.namespace" .) .Values.clusterDomain (int .Values.query.service.ports.http) -}}
 {{- end -}}
 {{- end -}}
 

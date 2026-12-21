@@ -3772,7 +3772,11 @@ ruler:
   ## This controls evaluation (Ruler to Query), not discovery of Ruler by Query.
   dnsDiscovery:
     enabled: true
-  ## @param ruler.queryURL Thanos query/query-frontend URL to link in Ruler UI.
+  ## @param ruler.queryURL Thanos Query or Query Frontend base URL for alert links, separate from evaluation endpoints
+  ## Query Frontend HTTPRoute and an enabled Ingress URL override take precedence.
+  ## Without an explicit URL or frontend override, the chart uses the Query Service only when it generates the Query arguments and web settings.
+  ## Set this for an external Query or if you replace the chart's Query listener settings.
+  ## If you replace query.args or native ruler.args, set --alert.query-url in the replacement list for that workload.
   ##
   queryURL: ""
   ## @param ruler.alertmanagers Alert managers URLs array

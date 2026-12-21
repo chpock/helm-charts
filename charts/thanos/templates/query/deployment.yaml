@@ -181,7 +181,9 @@ spec:
             {{- if .Values.query.grpc.client.serverName }}
             - --grpc-client-server-name={{ .Values.query.grpc.client.serverName }}
             {{- end }}
-            - --alert.query-url={{- template "thanos.ruler.queryURL" .}}
+            {{- with (include "thanos.ruler.queryURL" .) }}
+            - --alert.query-url={{ . }}
+            {{- end }}
             {{- if .Values.query.extraFlags }}
             {{- include "common.tplvalues.render" (dict "value" .Values.query.extraFlags "context" $) | nindent 12 }}
             {{- end }}

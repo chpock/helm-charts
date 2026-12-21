@@ -1196,12 +1196,103 @@ class RulerRenderContracts(unittest.TestCase):
                     main = next(c for c in spec["containers"] if c["name"] == "thanos-ruler")
                     self.assertEqual(main["readinessProbe"]["httpGet"], probe["httpGet"])
 
-    def test_operator_alert_link_uses_the_shared_url_derivation(self):
-        frontend = {"httpRoute": {"enabled": True, "hostnames": ["rules.example.com"]}}
-        values = {"queryFrontend": frontend, "ruler": operator(queryURL="https://fallback.example.com")}
-        self.assertEqual(render(values)[RULER]["spec"]["alertQueryUrl"], "https://rules.example.com")
-        frontend["httpRoute"]["enabled"] = False
-        self.assertEqual(render(values)[RULER]["spec"]["alertQueryUrl"], "https://fallback.example.com")
+
+class AlertLinkRenderContracts(unittest.TestCase):
+    def ruler(self, managed, spec=None, **values):
+        config = {"queries": ["http://evaluation.example.test:9090"], "dnsDiscovery": {"enabled": False}, **values}
+        if managed:
+            return operator(spec, **config)
+        return {"enabled": True, "config": "groups: []", "alertmanagers": ["http://alerts:9093"], **config}
+
+    def assert_alert_links(self, docs, managed, expected, *, query_enabled=True):
+        def flags(doc):
+            args = doc["spec"]["template"]["spec"]["containers"][0]["args"]
+            return [arg for arg in args if arg.startswith("--alert.query-url=")]
+
+        args = [] if expected is None else [f"--alert.query-url={expected}"]
+        deployments = [doc for (kind, _), doc in docs.items() if kind == "Deployment"
+                       and doc["metadata"]["labels"].get("app.kubernetes.io/component") == "query"]
+        self.assertEqual(len(deployments), int(query_enabled))
+        if query_enabled:
+            with self.subTest(consumer="Query"):
+                self.assertEqual(flags(deployments[0]), args)
+        with self.subTest(consumer="Ruler"):
+            if managed:
+                spec, = (doc["spec"] for (kind, _), doc in docs.items() if kind == "ThanosRuler")
+                if expected is None:
+                    self.assertNotIn("alertQueryUrl", spec)
+                else:
+                    self.assertEqual(spec["alertQueryUrl"], expected)
+            else:
+                workload, = (doc for (kind, _), doc in docs.items() if kind == "StatefulSet"
+                             and doc["metadata"]["labels"].get("app.kubernetes.io/component") == "ruler")
+                self.assertEqual(flags(workload), args)
+
+    def test_default_alert_link_uses_the_actual_service_and_generated_scheme(self):
+        tls = {"enabled": True, "existingSecret": "query-certs"}
+        web = {"tlsConfig": {"cert": {"secret": {"name": "cert", "key": "tls.crt"}},
+                             "keySecret": {"name": "cert", "key": "tls.key"}}}
+        cases = (
+            ("HTTP", {}, "http"),
+            ("long name", {"fullnameOverride": "x" * 61}, "http"),
+            ("chart HTTPS", {"https": tls}, "https"),
+        )
+        auth = ("chart Basic Auth", {"auth": {"basicAuthUsers": {"viewer": "test-password"}}}, "http")
+        for managed in (False, True):
+            for case, extra, scheme in cases + (() if managed else (auth,)):
+                with self.subTest(operator=managed, case=case):
+                    docs = render({**extra, "namespaceOverride": "observability", "clusterDomain": "cluster.example",
+                                   "queryFrontend": {"enabled": False}, "query": {"service": {"ports": {"http": 19100}}},
+                                   "ruler": self.ruler(managed, {"web": web} if scheme == "https" else None)})
+                    query, = (doc for (kind, _), doc in docs.items() if kind == "Deployment")
+                    service = docs["Service", query["metadata"]["name"]]
+                    meta = service["metadata"]
+                    port, = (p["port"] for p in service["spec"]["ports"] if p["name"] == "http")
+                    url = f"{scheme}://{meta['name']}.{meta['namespace']}.svc.cluster.example:{port}"
+                    self.assert_alert_links(docs, managed, url)
+
+    def test_omit_default_alert_link_without_chart_query_or_known_web_settings(self):
+        custom_args = ["query", "--http-address=0.0.0.0:9090"]
+        cases = (
+            ("Query disabled", {"query": {"enabled": False}}, False),
+            ("Service settings removed", {"query": {"enabled": False, "service": None}}, False),
+            ("custom Query args", {"query": {"args": custom_args}}, True),
+        )
+        custom_web = (
+            ("inline web configuration replaces chart TLS",
+             {"https": {"enabled": True, "existingSecret": "query-certs"},
+              "httpConfig": "http_server_config:\n  headers:\n    X-Content-Type-Options: nosniff\n"}, True),
+            ("existing web Secret", {"existingHttpConfigSecret": "query-web"}, True),
+        )
+        for managed in (False, True):
+            for case, extra, query_enabled in cases + (() if managed else custom_web):
+                with self.subTest(operator=managed, case=case):
+                    docs = render({**extra, "ruler": self.ruler(managed), "queryFrontend": {"enabled": False}})
+                    self.assert_alert_links(docs, managed, None, query_enabled=query_enabled)
+                    if case == "custom Query args":
+                        args = docs["Deployment", "preview-thanos-query"]["spec"]["template"]["spec"]["containers"][0]["args"]
+                        self.assertEqual(args, custom_args)
+
+    def test_frontend_and_explicit_alert_links_preserve_precedence(self):
+        ingress = {"enabled": True, "hostname": "ingress.example.test", "tls": True,
+                   "overrideAlertQueryURL": True}
+        route = {"enabled": True, "hostnames": ["route.example.test"]}
+        for managed in (False, True):
+            ruler = self.ruler(managed, queryURL="https://{{ .Release.Name }}.example.test/thanos")
+            for case, extra, expected, query_enabled in (
+                ("route", {"queryFrontend": {"httpRoute": route, "ingress": ingress}}, "https://route.example.test", True),
+                ("ingress", {"queryFrontend": {"ingress": ingress}}, "https://ingress.example.test", True),
+                ("explicit before fallback", {"queryFrontend": {"enabled": False}}, "https://preview.example.test/thanos", True),
+                ("explicit, no Query", {"queryFrontend": {"enabled": False}, "query": {"enabled": False, "service": None}},
+                 "https://preview.example.test/thanos", False),
+            ):
+                with self.subTest(operator=managed, case=case):
+                    docs = render({**extra, "ruler": ruler})
+                    self.assert_alert_links(docs, managed, expected, query_enabled=query_enabled)
+        url = "https://query.example.test/thanos"
+        docs = render({"httpConfig": {"http_server_config": {"headers": {"X-Test": "custom"}}},
+                       "queryFrontend": {"enabled": False}, "ruler": self.ruler(False, queryURL=url)})
+        self.assert_alert_links(docs, False, url)
 
 
 class NamespaceRenderContracts(unittest.TestCase):

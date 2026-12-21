@@ -35,6 +35,9 @@
   The chart now reserves `chpock.github.io/ruler-monitor` in both modes to distinguish the main Service from the additional headless Service. Use a separate ServiceMonitor to scrape other Services.
 - Render each Ruler ServiceMonitor endpoint field once in either backend. Explicit fields in `metrics.serviceMonitor.extraParameters` replace generated values, including lists.
   An explicit metrics port on the main Service remains supported, and the Operator backend still checks that the scrape scheme matches its web listener.
+- Use the actual Query Service name and HTTP or HTTPS scheme for the default alert link in Query and both Ruler modes.
+  The chart does not supply a fallback URL when Query is disabled or when `query.args`, `httpConfig`, or `existingHttpConfigSecret` replaces the generated settings.
+  Set `ruler.queryURL` or use a frontend override to keep an absolute link in generated arguments. If you replace `query.args`, set `--alert.query-url` in that list to configure the link in Query.
 
 ## 18.0.0
 

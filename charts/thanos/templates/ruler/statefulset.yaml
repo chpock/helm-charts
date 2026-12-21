@@ -164,7 +164,9 @@ spec:
             {{- with (include "thanos.ruler.queryDiscovery.endpoint" .) }}
             - --query={{ . }}
             {{- end }}
-            - --alert.query-url={{- template "thanos.ruler.queryURL" .}}
+            {{- with (include "thanos.ruler.queryURL" .) }}
+            - --alert.query-url={{ . }}
+            {{- end }}
             - --label={{ .Values.ruler.replicaLabel }}="$(POD_NAME)"
             - --label=ruler_cluster="{{ .Values.ruler.clusterName }}"
             - --alert.label-drop={{ .Values.ruler.replicaLabel }}

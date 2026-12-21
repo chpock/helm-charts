@@ -108,9 +108,15 @@ ruler:
   The automatic address uses the Query Service namespace, including `namespaceOverride`.
   `ruler.dnsDiscovery.enabled: false` disables discovery in this direction only.
   See [Query client configuration](#query-client-configuration) for explicit endpoints and TLS.
-- `ruler.queryURL` sets the link in alerts, not the endpoint for evaluation. Both backends use the same URL derivation, including Query Frontend overrides.
-  For automatic alert links from an HTTPRoute, put a concrete, literal Query Frontend hostname first.
-  The default internal link uses the Query Service namespace but still assumes HTTP and an untruncated Query Service name. Set `ruler.queryURL` if those assumptions do not match and no Query Frontend override applies.
+- `ruler.queryURL` sets the base URL for alert links in Query and both Ruler backends when the chart supplies their arguments. It does not change rule evaluation endpoints.
+  A Query Frontend HTTPRoute takes precedence, followed by an Ingress with the alert URL override enabled, then `ruler.queryURL`.
+  For an HTTPRoute link, put a concrete, literal Query Frontend hostname first.
+  If none of those sources supplies a link, the chart uses the main Query Service's name, namespace, HTTP port and configured HTTP or HTTPS scheme.
+  The chart omits this automatic URL when Query is disabled, `query.args` replaces the Query arguments, or `httpConfig` or `existingHttpConfigSecret` replaces the generated web settings.
+  Set `ruler.queryURL` or use a frontend override to keep an absolute link in generated arguments. Without one, Thanos uses its own link defaults.
+  If you replace `query.args` or native `ruler.args`, set `--alert.query-url` in that list to configure the link for that workload.
+  If custom Query flags change the listener, configure an explicit link rather than relying on the chart's web settings.
+  Use a URL that alert recipients can reach and trust. The internal Service name may not be reachable from their browsers.
 - Both backends require exactly one of `ruler.alertmanagers` (URLs) and `ruler.alertmanagersConfig` (configuration in a chart-managed Secret).
 - Both backends require `objstoreConfig` or `existingObjstoreSecret`. The Operator backend uses the same Secret name and key.
 - A nonempty `ruler.operator.spec.remoteWrite` list runs Ruler in stateless mode. The chart rejects this setting for Thanos versions below `0.24.0`.
