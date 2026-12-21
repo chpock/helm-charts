@@ -511,11 +511,9 @@ query:
     ## @param query.networkPolicy.enabled Specifies whether a NetworkPolicy should be created
     ##
     enabled: true
-    ## @param query.networkPolicy.allowExternal Don't require client label for connections
-    ## The Policy model to apply. When set to false, only pods with the correct
-    ## client label will have network access to the ports the application is listening
-    ## on. When true, the app will accept connections from any source
-    ## (with the correct destination port).
+    ## @param query.networkPolicy.allowExternal Allow ingress from any source on this policy's configured ports
+    ## When false, the policy includes a client Pod label selector alongside other peers.
+    ## See docs/network-policies.md for the label key and examples.
     ##
     allowExternal: true
     ## @param query.networkPolicy.allowExternalEgress Allow the pod to access any range of port and all destinations.
@@ -1308,11 +1306,9 @@ queryFrontend:
     ## @param queryFrontend.networkPolicy.enabled Specifies whether a NetworkPolicy should be created
     ##
     enabled: true
-    ## @param queryFrontend.networkPolicy.allowExternal Don't require client label for connections
-    ## The Policy model to apply. When set to false, only pods with the correct
-    ## client label will have network access to the ports the application is listening
-    ## on. When true, the app will accept connections from any source
-    ## (with the correct destination port).
+    ## @param queryFrontend.networkPolicy.allowExternal Allow ingress from any source on this policy's configured ports
+    ## When false, the policy includes a client Pod label selector alongside other peers.
+    ## See docs/network-policies.md for the label key and examples.
     ##
     allowExternal: true
     ## @param queryFrontend.networkPolicy.allowExternalEgress Allow the pod to access any range of port and all destinations.
@@ -1923,11 +1919,9 @@ bucketweb:
     ## @param bucketweb.networkPolicy.enabled Specifies whether a NetworkPolicy should be created
     ##
     enabled: true
-    ## @param bucketweb.networkPolicy.allowExternal Don't require client label for connections
-    ## The Policy model to apply. When set to false, only pods with the correct
-    ## client label will have network access to the ports the application is listening
-    ## on. When true, the app will accept connections from any source
-    ## (with the correct destination port).
+    ## @param bucketweb.networkPolicy.allowExternal Allow ingress from any source on this policy's configured ports
+    ## When false, the policy includes a client Pod label selector alongside other peers.
+    ## See docs/network-policies.md for the label key and examples.
     ##
     allowExternal: true
     ## @param bucketweb.networkPolicy.allowExternalEgress Allow the pod to access any range of port and all destinations.
@@ -2549,11 +2543,9 @@ compactor:
     ## @param compactor.networkPolicy.enabled Specifies whether a NetworkPolicy should be created
     ##
     enabled: true
-    ## @param compactor.networkPolicy.allowExternal Don't require client label for connections
-    ## The Policy model to apply. When set to false, only pods with the correct
-    ## client label will have network access to the ports the application is listening
-    ## on. When true, the app will accept connections from any source
-    ## (with the correct destination port).
+    ## @param compactor.networkPolicy.allowExternal Allow ingress from any source on this policy's configured ports
+    ## When false, the policy includes a client Pod label selector alongside other peers.
+    ## See docs/network-policies.md for the label key and examples.
     ##
     allowExternal: true
     ## @param compactor.networkPolicy.allowExternalEgress Allow the pod to access any range of port and all destinations.
@@ -3197,11 +3189,9 @@ storegateway:
     ## @param storegateway.networkPolicy.enabled Specifies whether a NetworkPolicy should be created
     ##
     enabled: true
-    ## @param storegateway.networkPolicy.allowExternal Don't require client label for connections
-    ## The Policy model to apply. When set to false, only pods with the correct
-    ## client label will have network access to the ports the application is listening
-    ## on. When true, the app will accept connections from any source
-    ## (with the correct destination port).
+    ## @param storegateway.networkPolicy.allowExternal Allow ingress from any source on this policy's configured ports
+    ## When false, the policy includes a client Pod label selector alongside other peers.
+    ## See docs/network-policies.md for the label key and examples.
     ##
     allowExternal: true
     ## @param storegateway.networkPolicy.allowExternalEgress Allow the pod to access any range of port and all destinations.
@@ -4103,11 +4093,9 @@ ruler:
     ## @param ruler.networkPolicy.enabled Specifies whether a NetworkPolicy should be created
     ##
     enabled: true
-    ## @param ruler.networkPolicy.allowExternal Don't require client label for connections
-    ## The Policy model to apply. When set to false, only pods with the correct
-    ## client label will have network access to the ports the application is listening
-    ## on. When true, the app will accept connections from any source
-    ## (with the correct destination port).
+    ## @param ruler.networkPolicy.allowExternal Allow ingress from any source on this policy's configured ports
+    ## When false, the policy includes a client Pod label selector alongside other peers.
+    ## See docs/network-policies.md for the label key and examples.
     ##
     allowExternal: true
     ## @param ruler.networkPolicy.allowExternalEgress Allow the pod to access any range of port and all destinations.
@@ -4819,11 +4807,9 @@ receive:
     ## @param receive.networkPolicy.enabled Specifies whether a NetworkPolicy should be created
     ##
     enabled: true
-    ## @param receive.networkPolicy.allowExternal Don't require client label for connections
-    ## The Policy model to apply. When set to false, only pods with the correct
-    ## client label will have network access to the ports the application is listening
-    ## on. When true, the app will accept connections from any source
-    ## (with the correct destination port).
+    ## @param receive.networkPolicy.allowExternal Allow ingress from any source on this policy's configured ports
+    ## When false, the policy includes a client Pod label selector alongside other peers.
+    ## See docs/network-policies.md for the label key and examples.
     ##
     allowExternal: true
     ## @param receive.networkPolicy.allowExternalEgress Allow the pod to access any range of port and all destinations.

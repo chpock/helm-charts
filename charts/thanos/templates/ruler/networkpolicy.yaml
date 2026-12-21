@@ -98,7 +98,7 @@ spec:
         {{- end }}
         - podSelector:
             matchLabels:
-              {{ template "thanos.ruler.fullname" . }}-client: "true"
+              {{ include "thanos.networkPolicy.clientLabelKey" (include "thanos.ruler.fullname" .) }}: "true"
         {{- if .Values.ruler.networkPolicy.ingressNSMatchLabels }}
         - namespaceSelector:
             matchLabels:

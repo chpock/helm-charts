@@ -1161,5 +1161,57 @@ class QueryNetworkPolicyRenderContracts(unittest.TestCase):
                     self.assertEqual(docs[policy_key]["spec"]["egress"], [{}])
 
 
+class ClientLabelRenderContracts(unittest.TestCase):
+    components = {"bucketweb", "compactor", "query", "query-frontend", "receive", "ruler", "storegateway"}
+    prefix = "thanos-client.chpock.github.io/"
+
+    def policies(self, fullname, *, managed=False, enabled=True, allow_external=False, frontend=True):
+        policy = {"enabled": enabled, "allowExternal": allow_external}
+        values = {"fullnameOverride": fullname, **{
+            component: {"enabled": True, "networkPolicy": policy}
+            for component in self.components - {"query-frontend", "ruler"}
+        }}
+        values["queryFrontend"] = {"enabled": frontend, "networkPolicy": policy}
+        values["ruler"] = operator(networkPolicy=policy) if managed else {
+            "enabled": True, "networkPolicy": policy, "config": "groups: []",
+            "alertmanagers": ["http://alerts:9093"],
+        }
+        return {doc["metadata"]["labels"]["app.kubernetes.io/component"]: doc
+                for (kind, _), doc in render(values).items() if kind == "NetworkPolicy"}
+
+    def client_selectors(self, policy):
+        selectors = [peer["podSelector"]["matchLabels"] for rule in policy["spec"]["ingress"]
+                     for peer in rule.get("from", []) if "matchLabels" in peer.get("podSelector", {})]
+        return [labels for labels in selectors if any(k.endswith("-client") or k.startswith(self.prefix)
+                                                      for k in labels)]
+
+    def test_client_label_keys_preserve_rendered_component_names(self):
+        cases = (
+            ("short", False, 11), ("a" * 50, False, 56), ("a" * 51, False, 57),
+            ("a" * 56 + "b", False, 63), ("a" * 56 + "c", False, 63), ("a" * 56 + "b", True, 63),
+        )
+        for fullname, managed, query_length in cases:
+            # At this length, the chart can give Query and Query Frontend the same resource name.
+            frontend = query_length < 63
+            policies = self.policies(fullname, managed=managed, frontend=frontend)
+            self.assertEqual(set(policies), self.components if frontend else self.components - {"query-frontend"})
+            query_name = policies["query"]["metadata"]["name"]
+            self.assertEqual(len(query_name), query_length)
+            for component, policy in policies.items():
+                with self.subTest(fullname=fullname, managed=managed, component=component):
+                    target = query_name if component == "query-frontend" else policy["metadata"]["name"]
+                    key = f"{target}-client" if len(target) <= 56 else self.prefix + target
+                    self.assertEqual(self.client_selectors(policy), [{key: "true"}])
+
+    def test_client_labels_render_only_for_enabled_restrictive_policies(self):
+        fullname = "a" * 55
+        self.assertEqual(self.policies(fullname, enabled=False), {})
+        policies = self.policies(fullname, allow_external=True)
+        self.assertEqual(set(policies), self.components)
+        for component, policy in policies.items():
+            with self.subTest(component=component):
+                self.assertEqual(self.client_selectors(policy), [])
+
+
 if __name__ == "__main__":
     unittest.main()

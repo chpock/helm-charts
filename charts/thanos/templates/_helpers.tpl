@@ -214,6 +214,16 @@ Return the proper Thanos storegateway fullname
 {{- printf "%s-%s" (include "common.names.fullname" .) "storegateway" | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
+{{/* Preserve valid client keys; move the purpose into the DNS prefix for longer names. */}}
+{{- define "thanos.networkPolicy.clientLabelKey" -}}
+{{- $key := printf "%s-client" . -}}
+{{- if le (len $key) 63 -}}
+  {{- $key -}}
+{{- else -}}
+  {{- printf "thanos-client.chpock.github.io/%s" . -}}
+{{- end -}}
+{{- end -}}
+
 {{/*
 Return the proper Thanos image name
 */}}

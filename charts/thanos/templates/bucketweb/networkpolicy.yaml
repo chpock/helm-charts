@@ -58,7 +58,7 @@ spec:
             matchLabels: {{- include "common.labels.matchLabels" ( dict "customLabels" .Values.commonLabels "context" $ ) | nindent 14 }}
         - podSelector:
             matchLabels:
-              {{ template "thanos.bucketweb.fullname" . }}-client: "true"
+              {{ include "thanos.networkPolicy.clientLabelKey" (include "thanos.bucketweb.fullname" .) }}: "true"
         {{- if .Values.bucketweb.networkPolicy.ingressNSMatchLabels }}
         - namespaceSelector:
             matchLabels:

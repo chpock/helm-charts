@@ -21,6 +21,9 @@
 - With restricted Query egress, allow only TCP on the named `grpc` Pod port in the Receive rule, instead of all TCP ports on the selected Pods.
   If you relied on access to a different TCP port, allow the actual listener port in `query.networkPolicy.extraEgress`.
   This includes manual connections to a distributor whose listener differs from its declared `grpc` port.
+- Fix invalid client label keys in restrictive NetworkPolicies for long component names.
+  For component names of 57 to 63 characters, add `thanos-client.chpock.github.io/<fullname>: "true"` to client Pods that rely on the label rule.
+  Shorter names keep their existing keys. See [NetworkPolicy client labels](docs/network-policies.md) for the exact keys and downgrade limits.
 
 ## 18.0.0
 

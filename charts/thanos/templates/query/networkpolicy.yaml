@@ -112,7 +112,7 @@ spec:
             matchLabels: {{- include "common.labels.matchLabels" ( dict "customLabels" .Values.commonLabels "context" $ ) | nindent 14 }}
         - podSelector:
             matchLabels:
-              {{ template "thanos.query.fullname" . }}-client: "true"
+              {{ include "thanos.networkPolicy.clientLabelKey" (include "thanos.query.fullname" .) }}: "true"
         {{- if .Values.query.networkPolicy.ingressNSMatchLabels }}
         - namespaceSelector:
             matchLabels:

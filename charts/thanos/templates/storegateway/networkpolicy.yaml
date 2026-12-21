@@ -68,7 +68,7 @@ spec:
             matchLabels: {{- include "common.labels.matchLabels" ( dict "customLabels" .Values.commonLabels "context" $ ) | nindent 14 }}
         - podSelector:
             matchLabels:
-              {{ template "thanos.storegateway.fullname" . }}-client: "true"
+              {{ include "thanos.networkPolicy.clientLabelKey" (include "thanos.storegateway.fullname" .) }}: "true"
         {{- if .Values.storegateway.networkPolicy.ingressNSMatchLabels }}
         - namespaceSelector:
             matchLabels:
