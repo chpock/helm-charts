@@ -4209,7 +4209,7 @@ ruler:
     ## @param ruler.service.extraPorts Extra ports to expose in the Thanos Ruler service
     ##
     extraPorts: []
-    ## @param ruler.service.labelSelectorsOverride Selector for Thanos Query service
+    ## @param ruler.service.labelSelectorsOverride Override the Pod selector for the main Thanos Ruler Service (not the additional headless Service)
     ##
     labelSelectorsOverride: {}
     ## @param ruler.service.additionalHeadless Additional Headless service
