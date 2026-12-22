@@ -3733,6 +3733,11 @@ ruler:
       ## @param ruler.operator.spec.ruleNamespaceSelector [object,nullable] Namespace label selector. Null selects the Ruler's namespace; {} selects all watched namespaces.
       ##
       ruleNamespaceSelector: null
+      ## @param ruler.operator.spec.labels [object,nullable] Additional external labels for Ruler series and alerts (not Kubernetes labels).
+      ## Use Prometheus-compatible names and nonempty strings. The chart owns ruler_cluster (set ruler.clusterName); the Operator owns thanos_ruler_replica.
+      ## Null and {} add no labels. See docs/operator-ruler.md for literal value restrictions and precedence.
+      ##
+      labels: null
       ## @param ruler.operator.spec.remoteWrite [array,nullable] Remote write destinations. A nonempty list runs Ruler in stateless mode and requires Thanos >= 0.24.0.
       ##
       remoteWrite: null

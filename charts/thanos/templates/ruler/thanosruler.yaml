@@ -9,6 +9,7 @@
 {{- include "thanos.ruler.operator.validateSpecFields" $ruler.operator.spec -}}
 {{- $extensions := default dict $ruler.operator.spec -}}
 {{- include "thanos.ruler.operator.validateWebTypes" $extensions.web -}}
+{{- include "thanos.ruler.operator.validateExternalLabels" $extensions.labels -}}
 {{- $version := default .Chart.AppVersion $extensions.version -}}
 {{- $semver := semver $version }}
 apiVersion: monitoring.coreos.com/v1
@@ -24,7 +25,7 @@ spec:
   serviceAccountName: {{ include "thanos.ruler.serviceAccountName" . | quote }}
   podManagementPolicy: {{ $ruler.podManagementPolicy | toJson }}
   version: {{ $version | quote }}
-  {{- range $field, $value := omit $extensions "version" "queryConfig" }}
+  {{- range $field, $value := omit $extensions "version" "queryConfig" "labels" }}
     {{- if ne $value nil }}
   {{- toYaml (dict $field $value) | nindent 2 }}
     {{- end }}
@@ -91,6 +92,10 @@ spec:
   {{- $labels = omit $labels "app.kubernetes.io/version" }}
   labels:
     ruler_cluster: {{ $ruler.clusterName | toJson }}
+    {{- /* Quote each value explicitly: YAML can fold Unicode line breaks in unquoted scalars. */}}
+    {{- range $name, $value := $extensions.labels }}
+    {{ $name | quote }}: {{ $value | quote }}
+    {{- end }}
   storage:
     {{- if $ruler.persistence.enabled }}
     volumeClaimTemplate:

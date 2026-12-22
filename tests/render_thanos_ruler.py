@@ -34,7 +34,10 @@ def parse(result):
         ["yq", "-o=json", "-I=0", "select(. != null)", "-"], input=result.stdout, text=True,
     )
     resources = {}
-    for line in parsed.splitlines():
+    # yq separates compact JSON documents with LF, not Unicode line separators inside strings.
+    for line in parsed.split("\n"):
+        if not line:
+            continue
         doc = json.loads(line)
         key = doc["kind"], doc["metadata"]["name"]
         if key in resources:
@@ -258,6 +261,61 @@ class RulerRenderContracts(unittest.TestCase):
         spec = render({"ruler": operator({"remoteWrite": []})})[RULER]["spec"]
         self.assertEqual(spec["remoteWrite"], [])
         self.assertIn("must be a mapping", helm({"ruler": operator("replicas: 1")}).stderr)
+
+    def test_operator_external_labels_change_only_thanosruler_spec_labels(self):
+        user_labels = {"rule_owner": "thanos", "team": "metrics west", "numeric_text": "42",
+                       "true": "grüße=$5,west", "literal": "{{ .Release.Name }}",
+                       "unicode": "left\u0085right"}
+        for cluster_name, use_alert_config in (("", False), ("canary", True)):
+            with self.subTest(cluster_name=cluster_name, use_alert_config=use_alert_config):
+                settings = {"ruleSelector": {"matchLabels": {"rule.owner": "thanos"}}}
+                ruler = {"clusterName": cluster_name, "podLabels": {"rule_owner": "pod-team"}}
+                if use_alert_config:
+                    ruler.update(alertmanagers=[], alertmanagersConfig="- static_configs: ['alerts:9093']")
+                expected = render({"ruler": operator(settings, **ruler)})
+                expected[RULER]["spec"]["labels"] = {"ruler_cluster": cluster_name, **user_labels}
+                result = helm({"ruler": operator({**settings, "labels": user_labels}, **ruler)})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(unique_yaml(result, *RULER, ".spec")["labels"],
+                                 expected[RULER]["spec"]["labels"])
+                self.assertEqual(parse(result), expected)
+
+    def test_unset_operator_external_labels_do_not_change_ruler_rendering(self):
+        settings = {"ruleSelector": {}}
+        for cluster_name in ("", "canary"):
+            before = helm({"ruler": operator(settings, clusterName=cluster_name)})
+            self.assertEqual(parse(before)[RULER]["spec"]["labels"], {"ruler_cluster": cluster_name})
+            for labels in (None, {}):
+                with self.subTest(cluster_name=cluster_name, labels=labels):
+                    result = helm({"ruler": operator({**settings, "labels": labels}, clusterName=cluster_name)})
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout, before.stdout)
+
+        for ruler in ({"enabled": False, "operator": {"enabled": True}},
+                      {"enabled": True, "operator": {"enabled": False}, "config": "groups: []",
+                       "alertmanagers": ["http://alerts:9093"]}):
+            with self.subTest(ruler=ruler):
+                result = helm({"ruler": {**ruler, "operator": {**ruler["operator"], "spec": {"labels": False}}}})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, helm({"ruler": ruler}).stdout)
+
+    def test_operator_external_labels_reject_invalid_inputs(self):
+        cases = [
+            *[(value, "labels", "must be a mapping") for value in (False, 0, "", [])],
+            *[({name: "owner"}, "labels", "Prometheus label name") for name in ("", "rule.owner", "__name__")],
+            ({"ruler_cluster": "override"}, "labels.ruler_cluster", "ruler.clusterName"),
+            ({"thanos_ruler_replica": "constant"}, "labels.thanos_ruler_replica", "reserved"),
+            *[({"rule_owner": value}, "labels.rule_owner", "nonempty string")
+              for value in (None, False, 1, [], {}, "")],
+            *[({"rule_owner": value}, "labels.rule_owner", "cannot be passed literally")
+              for value in ('a"b', r'a\b', "a\nb", "a\x00b", "$(POD_NAME)", "a$$b")],
+        ]
+        for labels, path, message in cases:
+            with self.subTest(labels=labels):
+                result = helm({"ruler": operator({"labels": labels})})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"ruler.operator.spec.{path}", result.stderr)
+                self.assertIn(message, result.stderr)
 
     def test_remote_write_requires_a_supported_version_only_when_active(self):
         target = [{"url": "https://write.example.org/api/v1/receive"}]

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add `ruler.operator.spec.labels` for external labels on series and alerts from the Operator-managed Ruler.
+  Use `ruler.clusterName` for `ruler_cluster`; Prometheus Operator owns `thanos_ruler_replica`.
+
 ## 18.1.0
 
 This chart release keeps Thanos at `0.39.2` and adds an optional Prometheus Operator backend for Ruler.

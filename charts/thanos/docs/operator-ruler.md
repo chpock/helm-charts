@@ -242,6 +242,28 @@ An existing Ruler claim, native PVC retention and `volumePermissions.enabled` ar
 `listenLocal: true` is incompatible with the chart's HTTP Service.
 Helm cannot tell whether an unchanged default was explicitly set, so checks apply to the effective values.
 
+### External labels
+
+Set `ruler.operator.spec.labels` to add external labels to series and alerts from the Operator-managed Ruler.
+For example, add `labels: {rule_owner: thanos}` under `ruler.operator.spec`.
+Prometheus Operator reads these labels from `ThanosRuler.spec.labels` and passes them to Thanos.
+They do not label Kubernetes objects or affect which `PrometheusRule` objects the Operator selects.
+An unset, null, or empty effective map adds no labels. The file-based Ruler does not use this map.
+Helm merges values from multiple files, so a later `{}` does not clear entries from an earlier file.
+To remove saved labels on upgrade, use `--reset-values` with a complete values file that leaves out those entries.
+
+Use `ruler.clusterName` to set `ruler_cluster`.
+The Operator sets `thanos_ruler_replica` from the Pod name and drops it from outgoing alerts.
+The chart rejects both names in `ruler.operator.spec.labels`.
+For other names, use `[A-Za-z_][A-Za-z0-9_]*` without the reserved `__` prefix.
+Values must be nonempty strings. Quote names and values that Helm would otherwise read as another YAML type, such as `"on"` or `"42"`.
+Do not use double quotes, backslashes, ASCII control characters, `$(`, or `$$` *inside* a value.
+The Operator puts these strings into Thanos arguments without escaping, and Kubernetes expands variable references in those arguments.
+
+When a rule produces a label with the same name as an external label, the external value takes precedence in outgoing alerts before alert relabeling.
+In remote write, the recording series' existing value takes precedence before write relabeling.
+Use a distinct label name if both outputs should consistently carry the configured external value.
+
 ## Switching an existing Ruler
 
 Treat a backend switch as replacing the workload, not upgrading the same StatefulSet.

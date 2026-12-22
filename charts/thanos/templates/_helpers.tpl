@@ -771,11 +771,38 @@ thanos: ruler Query configuration
 {{- if and (ne . nil) (not (kindIs "map" .)) -}}
   {{- fail "ruler.operator.spec must be a mapping" -}}
 {{- end -}}
-{{- $allowed := list "ruleSelector" "ruleNamespaceSelector" "remoteWrite" "queryConfig" "web" "grpcServerTlsConfig"
+{{- $allowed := list "ruleSelector" "ruleNamespaceSelector" "labels" "remoteWrite" "queryConfig" "web" "grpcServerTlsConfig"
   "externalPrefix" "routePrefix" "serviceName" "version" -}}
 {{- range $field, $_ := . -}}
   {{- if not (has $field $allowed) -}}
     {{- fail (printf "ruler.operator.spec.%s is not supported; see ruler.operator.spec in values.yaml" $field) -}}
+  {{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/* Validate the external labels before adding them beside the chart's ruler_cluster. */}}
+{{- define "thanos.ruler.operator.validateExternalLabels" -}}
+{{- if not (kindIs "invalid" .) -}}
+  {{- if not (kindIs "map" .) -}}
+    {{- fail "ruler.operator.spec.labels must be a mapping" -}}
+  {{- end -}}
+  {{- range $name, $value := . -}}
+    {{- if or (not (regexMatch `^[A-Za-z_][A-Za-z0-9_]*$` $name)) (hasPrefix "__" $name) -}}
+      {{- fail (printf "ruler.operator.spec.labels key %q must be a Prometheus label name matching [A-Za-z_][A-Za-z0-9_]* without the reserved __ prefix" $name) -}}
+    {{- end -}}
+    {{- if eq $name "ruler_cluster" -}}
+      {{- fail "ruler.operator.spec.labels.ruler_cluster is chart-managed; set ruler.clusterName instead" -}}
+    {{- end -}}
+    {{- if eq $name "thanos_ruler_replica" -}}
+      {{- fail "ruler.operator.spec.labels.thanos_ruler_replica is reserved by Prometheus Operator" -}}
+    {{- end -}}
+    {{- if or (not (kindIs "string" $value)) (empty $value) -}}
+      {{- fail (printf "ruler.operator.spec.labels.%s must be a nonempty string" $name) -}}
+    {{- end -}}
+    {{- /* The Operator quotes values without escaping them for Thanos, and Kubernetes expands Pod arguments. */ -}}
+    {{- if or (regexMatch `[[:cntrl:]"\\]` $value) (contains "$(" $value) (contains "$$" $value) -}}
+      {{- fail (printf "ruler.operator.spec.labels.%s cannot be passed literally: avoid double quotes, backslashes, ASCII control characters, $( and $$" $name) -}}
+    {{- end -}}
   {{- end -}}
 {{- end -}}
 {{- end -}}
