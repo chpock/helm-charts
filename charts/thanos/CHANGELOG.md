@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 18.2.0
+
+This chart release keeps Thanos at `0.39.2`.
+Before upgrading, review the changes below if you use an Operator-managed Ruler with remote write, an existing Receive HTTPRoute, or a custom Receive Distributor.
+
 - Add `ruler.operator.spec.labels` for external labels on series and alerts from the Operator-managed Ruler.
   Use `ruler.clusterName` for `ruler_cluster`; Prometheus Operator owns `thanos_ruler_replica`.
 - Add `ruler.operator.remoteWriteToReceive` to send recording-rule samples to this release's standalone Receive without specifying its Service URL.
