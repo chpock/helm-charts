@@ -110,10 +110,12 @@ class RulerRenderContracts(unittest.TestCase):
                 })
                 self.assertEqual(hpa["metadata"]["labels"][component], expected)
 
-    def test_both_ruler_backends_require_chart_object_storage(self):
+    def test_stateful_ruler_backends_require_chart_object_storage(self):
         cases = {
             "native": {"enabled": True, "config": "groups: []", "alertmanagers": ["http://alerts:9093"]},
-            "operator": operator(),
+            "operator without destinations": operator(),
+            "operator with null destinations": operator({"remoteWrite": None}),
+            "operator with no destinations": operator({"remoteWrite": []}),
         }
         for mode, ruler in cases.items():
             with self.subTest(mode=mode):
@@ -123,6 +125,133 @@ class RulerRenderContracts(unittest.TestCase):
                 self.assertIn("'objstoreConfig'", result.stderr)
                 self.assertIn("'existingObjstoreSecret'", result.stderr)
                 self.assertNotIn("files/conf/", result.stderr)
+
+    def test_stateless_operator_ruler_does_not_use_shared_object_storage(self):
+        target = [{"url": "http://write.example.org/api/v1/receive"}]
+        checksum = "checksum/objstore-configuration"
+        for generated in (False, True):
+            for config_file in (False, True):
+                with self.subTest(generated=generated, alertmanager_config=config_file):
+                    ruler = operator({"remoteWrite": None if generated else target})
+                    ruler["operator"]["remoteWriteToReceive"] = generated
+                    if config_file:
+                        ruler.update(alertmanagers=[], alertmanagersConfig={
+                            "alertmanagers": [{"static_configs": ["alerts:9093"]}],
+                        })
+                    cases = (None, {"existingObjstoreSecret": "external"}, *(
+                        {"objstoreConfig": f"type: S3\nconfig:\n  bucket: {bucket}\n"}
+                        for bucket in ("first", "second")
+                    ))
+                    rendered = []
+                    for storage in cases:
+                        with self.subTest(storage=storage):
+                            docs = render({
+                                "ruler": ruler, "receive": {"enabled": generated},
+                                "storegateway": {"enabled": storage is not None},
+                                "existingObjstoreSecret": "", **(storage or {}),
+                            })
+                            cr = docs[RULER]
+                            spec = cr["spec"]
+                            self.assertNotIn("objectStorageConfig", spec)
+                            self.assertNotIn("objectStorageConfigFile", spec)
+                            annotations = spec["podMetadata"]["annotations"]
+                            self.assertNotIn(checksum, annotations)
+                            self.assertIn("checksum/ruler-remote-write", annotations)
+                            self.assertEqual("checksum/alertmanagers-configuration" in annotations, config_file)
+                            self.assertTrue(spec["remoteWrite"])
+                            secret = ("Secret", "preview-thanos-objstore-secret")
+                            self.assertEqual(secret in docs, storage is not None and "objstoreConfig" in storage)
+                            if storage is not None:
+                                store = docs["StatefulSet", "preview-thanos-storegateway"]["spec"]["template"]
+                                objstore, = (v["secret"] for v in store["spec"]["volumes"]
+                                             if v["name"] == "objstore-config")
+                                self.assertEqual(objstore["secretName"], storage.get("existingObjstoreSecret", secret[1]))
+                                rendered.append((cr, store["metadata"].get("annotations", {}).get(checksum)))
+                            else:
+                                rendered.append((cr, None))
+                    if len(rendered) == len(cases):
+                        self.assertTrue(all(cr == rendered[0][0] for cr, _ in rendered[1:]))
+                        self.assertIsNotNone(rendered[2][1])
+                        self.assertIsNotNone(rendered[3][1])
+                        self.assertNotEqual(rendered[2][1], rendered[3][1])
+
+    def test_stateless_ruler_does_not_waive_other_object_storage_requirements(self):
+        for component in ("compactor", "storegateway", "bucketweb"):
+            with self.subTest(component=component):
+                result = helm({
+                    "ruler": operator({"remoteWrite": [{"url": "http://write.example.org/write"}]}),
+                    "existingObjstoreSecret": "", component: {"enabled": True},
+                })
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("thanos: objstore configuration", result.stderr)
+
+    def test_operator_remote_write_must_be_a_list_before_mode_selection(self):
+        field = "ruler.operator.spec.remoteWrite"
+        for generated in (False, True):
+            for value in ("private-target", {"url": "private-target"}, {}, "", False, True, 0, 1):
+                with self.subTest(generated=generated, value=value):
+                    ruler = operator({"remoteWrite": value})
+                    ruler["operator"]["remoteWriteToReceive"] = generated
+                    result = helm({"ruler": ruler, "receive": {"enabled": generated}, "existingObjstoreSecret": ""})
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(f"{field} must be a list", result.stderr)
+                    self.assertNotIn("thanos: objstore configuration", result.stderr)
+                    self.assertNotIn("private-target", result.stderr)
+        invalid_spec = {"remoteWrite": False}
+        for ruler in ({"operator": {"enabled": True, "spec": invalid_spec}}, {
+            "enabled": True, "alertmanagers": ["http://alerts:9093"], "config": "groups: []",
+            "operator": {"enabled": False, "spec": invalid_spec},
+        }):
+            with self.subTest(ruler=ruler):
+                self.assertNotIn(RULER, render({"ruler": ruler}))
+
+    def test_ruler_object_storage_follows_merged_remote_write_values(self):
+        target = [{"url": "http://write.example.org/write"}]
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory) / "base.json"
+            base.write_text(json.dumps({"ruler": operator({"remoteWrite": target})}))
+            for overlay, stateless in (({}, True), ({"remoteWrite": []}, False), ({"remoteWrite": None}, False)):
+                with self.subTest(overlay=overlay):
+                    values = {"ruler": {"operator": {"spec": overlay}}}
+                    spec = render(values, "-f", str(base))[RULER]["spec"]
+                    self.assertEqual(bool(spec.get("remoteWrite")), stateless)
+                    self.assertEqual("objectStorageConfig" not in spec, stateless)
+                    result = helm({**values, "existingObjstoreSecret": ""}, "-f", str(base))
+                    if stateless:
+                        self.assertEqual(parse(result)[RULER]["spec"]["remoteWrite"], target)
+                    else:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn("thanos: objstore configuration", result.stderr)
+            for clear in ([], None):
+                with self.subTest(clear=clear, generated=True):
+                    spec = render({
+                        "existingObjstoreSecret": "", "receive": {"enabled": True},
+                        "ruler": {"operator": {"remoteWriteToReceive": True, "spec": {"remoteWrite": clear}}},
+                    }, "-f", str(base))[RULER]["spec"]
+                    self.assertEqual(spec["remoteWrite"], [{
+                        "name": "thanos-receive",
+                        "url": "http://preview-thanos-receive.monitoring.svc.cluster.local:19291/api/v1/receive",
+                    }])
+                    self.assertNotIn("objectStorageConfig", spec)
+
+    def test_stateless_ruler_omits_only_the_chart_minio_egress(self):
+        extra = {"ports": [{"port": 9011}], "to": [{"podSelector": {
+            "matchLabels": {"app.kubernetes.io/name": "minio"},
+        }}]}
+        settings = {"enabled": True, "allowExternalEgress": False, "extraEgress": [extra]}
+        values = {"minio": {"enabled": True}, "ruler": operator(networkPolicy=settings)}
+        key = "NetworkPolicy", NAME
+        stateful = render(values)[key]
+        egress = stateful["spec"]["egress"]
+        builtin, = (rule for rule in egress if rule != extra and any(
+            peer.get("podSelector", {}).get("matchLabels", {}).get("app.kubernetes.io/name") == "minio"
+            for peer in rule.get("to", [])
+        ))
+        egress.remove(builtin)
+        values["ruler"]["operator"]["spec"] = {"remoteWrite": [{"url": "http://write.example.org/write"}]}
+        actual = render(values)[key]
+        self.assertIn(extra, actual["spec"]["egress"])
+        self.assertEqual(actual, stateful)
 
     def test_native_ruler_missing_rules_lists_supported_settings(self):
         result = helm({"ruler": {"enabled": True, "alertmanagers": ["http://alerts:9093"]}})
@@ -321,9 +450,11 @@ class RulerRenderContracts(unittest.TestCase):
         target = [{"url": "https://write.example.org/api/v1/receive"}]
         for version in ("0.23.0", "0.24.0-rc.1"):
             with self.subTest(version=version):
-                result = helm({"ruler": operator({"version": version, "remoteWrite": target})})
+                result = helm({"ruler": operator({"version": version, "remoteWrite": target}),
+                               "existingObjstoreSecret": ""})
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("ruler.operator.spec.remoteWrite requires Thanos >= 0.24.0", result.stderr)
+                self.assertNotIn("thanos: objstore configuration", result.stderr)
         for version, destinations in (("0.23.0", []), ("0.24.0", target)):
             settings = {"version": version, "remoteWrite": destinations}
             self.assertEqual(render({"ruler": operator(settings)})[RULER]["spec"]["remoteWrite"], destinations)
@@ -376,10 +507,12 @@ class RulerRenderContracts(unittest.TestCase):
                 if operator_settings.get("enabled", True):
                     del ruler["existingConfigmap"]
                 ruler["operator"].update({"remoteWriteToReceive": True, **operator_settings})
-                result = helm({"ruler": ruler, "receive": {"enabled": True, **receive}})
+                storage = "" if (ruler["operator"]["enabled"] and ruler["operator"]["remoteWriteToReceive"] is True) else "storage"
+                result = helm({"ruler": ruler, "receive": {"enabled": True, **receive}, "existingObjstoreSecret": storage})
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("ruler.operator.remoteWriteToReceive", result.stderr)
                 self.assertIn(message, result.stderr)
+                self.assertNotIn("thanos: objstore configuration", result.stderr)
 
     def test_operator_remote_write_to_receive_checks_effective_listener_flags(self):
         target = [{"url": "https://write.example.org/api/v1/receive"}]
@@ -504,7 +637,7 @@ class RulerRenderContracts(unittest.TestCase):
                 after = annotations(**change)
                 self.assertNotEqual(before, after)
                 self.assertEqual(after["team"], "metrics")
-                self.assertEqual(after["checksum/objstore-configuration"], before["checksum/objstore-configuration"])
+                self.assertNotIn("checksum/objstore-configuration", after)
 
     def test_alertmanager_rollout_uses_the_rendered_secret_bytes_in_both_backends(self):
         key = "checksum/alertmanagers-configuration"

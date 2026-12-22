@@ -12,6 +12,8 @@
   Remove an equivalent manual rule from `receive.httpRoute.extraRules`. Keep intentional overrides: a manual rule precedes the built-in rule when their matches tie.
   Gateway API v1.4 allows up to 16 rules and 128 matches per HTTPRoute.
   Leave room for the built-in write rule: use at most 14 `extraRules` and 127 matches across the web and custom rules.
+- Run the Operator-managed Ruler without object storage when remote write is configured, whether destinations are explicit or generated for Receive.
+  Upgrading an existing stateless Ruler removes its object-storage configuration from the Pods; the local WAL volume and other components' storage settings are unchanged.
 
 ## 18.1.0
 

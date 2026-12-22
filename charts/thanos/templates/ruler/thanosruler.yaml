@@ -6,7 +6,7 @@
 {{- $ := . -}}
 {{- include "thanos.ruler.operator.validateNativeSettings" . -}}
 {{- $ruler := .Values.ruler -}}
-{{- include "thanos.ruler.operator.validateSpecFields" $ruler.operator.spec -}}
+{{- $usesObjstore := include "thanos.ruler.usesObjstore" . -}}
 {{- $extensions := default dict $ruler.operator.spec -}}
 {{- include "thanos.ruler.operator.validateWebTypes" $extensions.web -}}
 {{- include "thanos.ruler.operator.validateExternalLabels" $extensions.labels -}}
@@ -155,17 +155,19 @@ spec:
   {{- else }}
   alertmanagersUrl: {{- toYaml $ruler.alertmanagers | nindent 4 }}
   {{- end }}
+  {{- if $usesObjstore }}
   {{- $managedObjstore := include "thanos.createObjstoreSecret" . }}
   objectStorageConfig:
     name: {{ include "thanos.objstoreSecretName" . | quote }}
     key: {{ ternary "objstore.yml" (include "thanos.objstoreSecretKey" .) (not (empty $managedObjstore)) | quote }}
+    {{- if $managedObjstore }}
+      {{- $_ := set $annotations "checksum/objstore-configuration" (include "thanos.objstoreConfig" . | sha256sum) }}
+    {{- end }}
+  {{- end }}
   {{- $webTLS := (default dict $extensions.web).tlsConfig }}
   {{- include "thanos.ruler.operator.validateSettings" (dict "context" . "webTLS" $webTLS "grpcTLS" $extensions.grpcServerTlsConfig "version" $semver "remoteWrite" $extensions.remoteWrite "generatedRemoteWrite" $generatedRemoteWrite) }}
   {{- with (include "thanos.ruler.operator.containers" (dict "context" . "webTLS" $webTLS "initContainers" $initContainers) | fromYamlArray) }}
   containers: {{- toYaml . | nindent 4 }}
-  {{- end }}
-  {{- if $managedObjstore }}
-    {{- $_ := set $annotations "checksum/objstore-configuration" (include "thanos.objstoreConfig" . | sha256sum) }}
   {{- end }}
   {{- with $alertmanagersChecksum }}
     {{- $_ := set $annotations "checksum/alertmanagers-configuration" . }}

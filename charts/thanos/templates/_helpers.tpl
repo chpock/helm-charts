@@ -80,10 +80,20 @@ Return the proper Thanos compactor fullname
 {{- if and .Values.ruler.enabled (not (include "thanos.ruler.operator.enabled" .)) -}}true{{- end -}}
 {{- end -}}
 
-{{/* Only the explicit Operator integration changes the policies or supplies a destination. */}}
+{{/* The opt-in supplies the Receive destination and its specific policy allowances. */}}
 {{- define "thanos.ruler.operator.remoteWriteToReceive.enabled" -}}
 {{- $enabled := (default dict .Values.ruler.operator).remoteWriteToReceive -}}
 {{- if and (include "thanos.ruler.operator.enabled" .) (kindIs "bool" $enabled) $enabled -}}true{{- end -}}
+{{- end -}}
+
+{{/* Remote write makes the Operator Ruler use a local WAL instead of shipping blocks. */}}
+{{- define "thanos.ruler.usesObjstore" -}}
+{{- if include "thanos.ruler.operator.enabled" . -}}
+  {{- $spec := .Values.ruler.operator.spec -}}
+  {{- include "thanos.ruler.operator.validateSpecFields" $spec -}}
+  {{- if not (or (default dict $spec).remoteWrite (include "thanos.ruler.operator.remoteWriteToReceive.enabled" .)) -}}true{{- end -}}
+{{- else if .Values.ruler.enabled -}}true
+{{- end -}}
 {{- end -}}
 
 {{/* The chart owns the Alertmanager checksum only when it renders the configuration Secret. */}}
@@ -674,10 +684,9 @@ Compile all warnings into a single message, and call fail.
 
 {{/* Validate values of Thanos - Objstore configuration */}}
 {{- define "thanos.validateValues.objstore" -}}
-{{- if and (or .Values.bucketweb.enabled .Values.compactor.enabled .Values.ruler.enabled .Values.storegateway.enabled) (not (include "thanos.createObjstoreSecret" .)) ( not .Values.existingObjstoreSecret) -}}
+{{- if and (or .Values.bucketweb.enabled .Values.compactor.enabled .Values.storegateway.enabled (include "thanos.ruler.usesObjstore" .)) (not (include "thanos.createObjstoreSecret" .)) (not .Values.existingObjstoreSecret) -}}
 thanos: objstore configuration
-    When enabling Bucket Web, Compactor, Ruler or Store component,
-    you must provide a valid objstore configuration.
+    Bucket Web, Compactor, Store Gateway, file-based Ruler and Operator Ruler without remote write require object storage.
     There are two alternatives to provide it:
       1) Provide it using the 'objstoreConfig' parameter
       2) Provide it using an existing Secret and using the 'existingObjstoreSecret' parameter
@@ -803,9 +812,12 @@ thanos: ruler.operator.remoteWriteToReceive requires the chart-managed Receive S
 {{- end -}}
 {{- $allowed := list "ruleSelector" "ruleNamespaceSelector" "labels" "remoteWrite" "queryConfig" "web" "grpcServerTlsConfig"
   "externalPrefix" "routePrefix" "serviceName" "version" -}}
-{{- range $field, $_ := . -}}
+{{- range $field, $value := . -}}
   {{- if not (has $field $allowed) -}}
     {{- fail (printf "ruler.operator.spec.%s is not supported; see ruler.operator.spec in values.yaml" $field) -}}
+  {{- end -}}
+  {{- if and (eq $field "remoteWrite") (ne $value nil) (not (kindIs "slice" $value)) -}}
+    {{- fail "ruler.operator.spec.remoteWrite must be a list or null" -}}
   {{- end -}}
 {{- end -}}
 {{- end -}}

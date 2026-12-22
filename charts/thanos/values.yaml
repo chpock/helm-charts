@@ -3725,8 +3725,9 @@ ruler:
     ## @param ruler.operator.enabled Use Prometheus Operator instead of a chart-managed StatefulSet when ruler.enabled is true
     ##
     enabled: false
-    ## @param ruler.operator.remoteWriteToReceive Send recording-rule samples to the main HTTP Service of standalone Receive in this Helm release. Requires Thanos >= 0.24.0.
-    ## Runs Ruler in stateless mode. Cannot be combined with a nonempty ruler.operator.spec.remoteWrite list.
+    ## @param ruler.operator.remoteWriteToReceive Send recording-rule samples to the main HTTP Service of standalone Receive in this Helm release.
+    ## Runs Ruler in stateless mode without object storage. Cannot be combined with a nonempty ruler.operator.spec.remoteWrite list.
+    ## The Operator's list format for remote write requires Thanos >= 0.25.0.
     ##
     remoteWriteToReceive: false
     ## Additional ThanosRuler settings. Shared chart settings cannot be overridden here.
@@ -3742,8 +3743,9 @@ ruler:
       ## Null and {} add no labels. See docs/operator-ruler.md for literal value restrictions and precedence.
       ##
       labels: null
-      ## @param ruler.operator.spec.remoteWrite [array,nullable] Explicit remote write destinations. A nonempty list runs Ruler in stateless mode and requires Thanos >= 0.24.0.
+      ## @param ruler.operator.spec.remoteWrite [array,nullable] Explicit remote write destinations. A nonempty list runs Ruler without object storage.
       ## Leave unset or empty when using ruler.operator.remoteWriteToReceive.
+      ## The Operator's list format for remote write requires Thanos >= 0.25.0.
       ##
       remoteWrite: null
       ## @param ruler.operator.spec.queryConfig [object,nullable] Secret name and key for the Query client configuration in the Ruler's namespace.

@@ -20,7 +20,7 @@ Helm `3.8.0` cannot render this backend. Use a recent Helm version, such as `3.1
 | `true` | `true` | Helm manages a `ThanosRuler` resource; the Operator manages the StatefulSet, governing Service and rule files |
 
 This values file runs a Ruler with one recording rule and uses the chart's Query Service.
-Both backends require object storage and Alertmanager settings in the chart values.
+Both backends require Alertmanager settings in the chart values. This example does not configure remote write, so it also needs object storage.
 For this example, create a Secret named `thanos-objstore` in the release namespace with the object storage configuration in the `objstore.yml` key.
 Set `ruler.alertmanagers` to the URL of your Alertmanager Service.
 
@@ -121,7 +121,26 @@ ruler:
   If custom Query flags change the listener, configure an explicit link rather than relying on the chart's web settings.
   Use a URL that alert recipients can reach and trust. The internal Service name may not be reachable from their browsers.
 - Both backends require exactly one of `ruler.alertmanagers` (URLs) and `ruler.alertmanagersConfig` (configuration in a chart-managed Secret).
-- Both backends require `objstoreConfig` or `existingObjstoreSecret`. The Operator backend uses the same Secret name and key.
+- The file-based backend and the Operator backend without remote write require `objstoreConfig` or `existingObjstoreSecret`.
+  An Operator Ruler with remote write does not use the chart's object storage.
+
+### Stateless Ruler with remote write
+
+A nonempty `ruler.operator.spec.remoteWrite` list or an enabled `ruler.operator.remoteWriteToReceive` runs the Operator Ruler in stateless mode.
+Prometheus Operator writes remote-write configuration as a list, a format Thanos added in `0.25.0`.
+The examples in this guide use the chart's default Thanos `0.39.2`.
+If `remoteWriteToReceive` is off and the destination list is missing, `null` or empty after Helm merges all values, Ruler runs in stateful mode and requires object storage.
+To return to stateful mode with `helm upgrade --reuse-values`, set `ruler.operator.spec.remoteWrite: []` and `ruler.operator.remoteWriteToReceive: false`, and provide object storage.
+
+In stateless mode, the chart does not pass `objstoreConfig` or `existingObjstoreSecret` to Ruler, even when other components in the release use them.
+Keep object storage configured for components that need it, such as Store Gateway or Compactor.
+Ruler still needs writable local storage for its write-ahead log (WAL).
+Keep `ruler.persistence.enabled` on to retain queued samples across Pod replacement; an `emptyDir` is lost with the Pod.
+
+Query and Alertmanager settings do not change.
+Stateless Ruler does not serve recording-rule samples from a local TSDB over the Store API.
+To query these samples, connect Query to the remote-write receiver or another store that serves the written data.
+This change does not migrate historical blocks from a stateful Ruler.
 
 ### Remote write to Receive in this release
 
@@ -129,7 +148,6 @@ With the Operator-managed Ruler and `receive.enabled: true`, set `ruler.operator
 The chart generates one HTTP destination using the main Receive Service's actual name, namespace and `remote` port, with `clusterDomain` and the `/api/v1/receive` path.
 The main Service must not be headless. The additional headless Service does not affect this destination.
 
-Any nonempty remote write configuration runs Ruler in stateless mode and requires Thanos `0.24.0` or later.
 The generated destination is off by default. It does not change where Ruler queries data to evaluate rules.
 Do not combine it with a nonempty `ruler.operator.spec.remoteWrite` list.
 Use that explicit list instead for multiple destinations, Receive in `dual-mode`, or a main Service with `receive.service.labelSelectorsOverride`.
@@ -137,8 +155,10 @@ Also use an explicit list if you override `receive.command` or `receive.args`, o
 
 ### Applying configuration changes
 
-With the default `RollingUpdate` strategy, changes to `ruler.operator.spec.web`, the effective remote write configuration, or the chart-managed object storage configuration trigger a Pod rollout through checksum annotations.
+With the default `RollingUpdate` strategy, changes to `ruler.operator.spec.web` or the effective remote write configuration trigger a Pod rollout through checksum annotations.
 This includes changes to the generated Receive URL, for example when the Receive Service port changes.
+Changes to chart-managed object storage also roll a stateful Ruler, but not a stateless one.
+On upgrade from a chart that supplied object storage to stateless Ruler, the first update removes that configuration from the Pods.
 The Operator mounts the web configuration as a single file that does not receive Secret updates, and Thanos reads remote write configuration only at startup.
 Reloading rules does not apply these changes.
 Changes to the rendered `ruler.alertmanagersConfig` also trigger a rollout in both Ruler backends because Thanos reads the Alertmanager configuration at startup.
@@ -244,6 +264,7 @@ A restricted Receive ingress policy allows those writes from this release's Oper
 Both rules are limited to TCP on the named `remote-write` Pod port, not the port number published by the Service.
 The egress rule uses Receive's workload labels and does not follow a Service selector override to other backends.
 The chart does not add these rules for a manually specified `ruler.operator.spec.remoteWrite` destination.
+The restricted Ruler egress policy omits the built-in MinIO allowance in stateless mode. Explicit `ruler.networkPolicy.extraEgress` rules are unchanged.
 
 If the Ruler queries the chart's Query Frontend and that policy has `queryFrontend.networkPolicy.allowExternal: false`, use `queryFrontend.networkPolicy.extraIngress` to allow HTTP from the Ruler Pods.
 If `allowExternal` or `allowExternalEgress` is off, check your own rules for traffic from Gateway, Ingress or Prometheus Pods and to external Query, Alertmanager, object storage or remote-write destinations.
