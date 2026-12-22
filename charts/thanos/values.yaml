@@ -5147,7 +5147,9 @@ receive:
   ## ref: https://gateway-api.sigs.k8s.io/api-types/httproute/
   ##
   httpRoute:
-    ## @param receive.httpRoute.enabled Enable the creation of HTTPRoute resource for Thanos Receive
+    ## @param receive.httpRoute.enabled Create an HTTPRoute for the Receive web and remote-write endpoints
+    ##
+    ## The remote-write rule routes `/api/v1/receive` to the `remote` Service port independently of the web rule.
     ##
     enabled: false
     ## @param receive.httpRoute.annotations Additional annotations for the HTTPRoute resource
@@ -5170,7 +5172,7 @@ receive:
     ##
     hostnames:
       - receive.thanos.local
-    ## @param receive.httpRoute.matches[0].path.type HTTPRoute path match type (Exact, PathPrefix, or RegularExpression)
+    ## @param receive.httpRoute.matches[0].path.type HTTPRoute path match type for the web rule (Exact, PathPrefix, or RegularExpression)
     ## @param receive.httpRoute.matches[0].path.value HTTPRoute path match value
     ## ref: https://gateway-api.sigs.k8s.io/reference/spec/#httprouterule
     ##
@@ -5178,7 +5180,7 @@ receive:
       - path:
           type: PathPrefix
           value: /
-    ## @param receive.httpRoute.filters HTTPRoute filters for request/response manipulation
+    ## @param receive.httpRoute.filters HTTPRoute filters for the web rule
     ## ref: https://gateway-api.sigs.k8s.io/reference/spec/#httproutefilter
     ## e.g:
     ## filters:
@@ -5189,7 +5191,7 @@ receive:
     ##           value: https
     ##
     filters: []
-    ## @param receive.httpRoute.timeouts Timeout configuration for the HTTPRoute
+    ## @param receive.httpRoute.timeouts HTTPRoute timeouts for the web rule
     ## ref: https://gateway-api.sigs.k8s.io/reference/spec/#httproutetimeouts
     ## e.g:
     ## timeouts:
@@ -5197,7 +5199,7 @@ receive:
     ##   backendRequest: 10s
     ##
     timeouts: {}
-    ## @param receive.httpRoute.extraRules Additional custom rules to append to the HTTPRoute
+    ## @param receive.httpRoute.extraRules Additional custom rules between the web and built-in remote-write rules
     ## e.g:
     ## extraRules:
     ##   - backendRefs:

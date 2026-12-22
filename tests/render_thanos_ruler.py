@@ -1998,5 +1998,62 @@ class RulerIngressRenderContracts(unittest.TestCase):
                             })
 
 
+class ReceiveHTTPRouteRenderContracts(unittest.TestCase):
+    def assert_receive_backends(self, docs, name, *, web_match, preceding_rules=()):
+        route, service = docs["HTTPRoute", name], docs["Service", name]
+        self.assertEqual(route["metadata"]["namespace"], service["metadata"]["namespace"])
+        ports = {p["name"]: p["port"] for p in service["spec"]["ports"]}
+        rules = route["spec"]["rules"]
+        self.assertEqual(len(rules), len(preceding_rules) + 2, "expected web and remote-write rules")
+        web, *extra, remote = rules
+        self.assertEqual(web["matches"], [web_match])
+        self.assertEqual(web["backendRefs"], [{"name": name, "port": ports["http"], "weight": 1}])
+        self.assertEqual(extra, list(preceding_rules))
+        self.assertEqual(remote["matches"], [{"path": {"type": "PathPrefix", "value": "/api/v1/receive"}}])
+        backend, = remote["backendRefs"]
+        self.assertEqual((backend["name"], backend["port"]), (name, ports["remote"]))
+        self.assertGreater(backend.get("weight", 1), 0, "remote-write backend must receive traffic")
+        self.assertNotIn("namespace", backend)
+        self.assertNotIn("filters", remote)
+        self.assertNotIn("timeouts", remote)
+        return route
+
+    def test_enabled_route_publishes_both_receive_endpoints(self):
+        for mode in ("standalone", "dual-mode"):
+            with self.subTest(mode=mode):
+                docs = render({"receive": {"enabled": True, "mode": mode, "httpRoute": {"enabled": True}}})
+                self.assert_receive_backends(docs, "preview-thanos-receive",
+                                             web_match={"path": {"type": "PathPrefix", "value": "/"}})
+
+    def test_write_route_is_added_after_custom_rules_and_uses_the_service_port(self):
+        fullname = "a" * 56
+        name = fullname + "-receiv"
+        web_match = {"path": {"type": "Exact", "value": "/metrics"}}
+        custom = {"matches": [{"path": {"type": "PathPrefix", "value": "/api/v1/receive"}}],
+                  "backendRefs": [{"name": "{{ .Release.Name }}-other", "port": 8080}]}
+        inputs = {"enabled": True, "matches": [web_match], "extraRules": [custom],
+                  "filters": [{"type": "RequestHeaderModifier", "requestHeaderModifier": {
+                      "add": [{"name": "X-Route", "value": "metrics"}],
+                  }}], "timeouts": {"request": "30s"}, "hostnames": ["receive.example.test"],
+                  "parentRefs": [{"name": "gateway", "namespace": "gateway-system", "sectionName": "https"}]}
+        docs = render({"fullnameOverride": fullname, "namespaceOverride": "observability",
+                       "query": {"enabled": False}, "queryFrontend": {"enabled": False},
+                       "receive": {"enabled": True, "httpRoute": inputs,
+                                   "service": {"ports": {"http": 12002, "remote": 12008}}}})
+        rendered_custom = {**custom, "backendRefs": [{"name": "preview-other", "port": 8080}]}
+        route = self.assert_receive_backends(docs, name, web_match=web_match, preceding_rules=[rendered_custom])
+        self.assertEqual(route["metadata"]["namespace"], "observability")
+        for key in ("hostnames", "parentRefs"):
+            self.assertEqual(route["spec"][key], inputs[key])
+        for key in ("filters", "timeouts"):
+            self.assertEqual(route["spec"]["rules"][0][key], inputs[key])
+
+    def test_no_receive_route_unless_both_switches_are_enabled(self):
+        for receive_enabled, route_enabled in ((True, False), (False, True)):
+            with self.subTest(receive=receive_enabled, httpRoute=route_enabled):
+                docs = render({"receive": {"enabled": receive_enabled, "httpRoute": {"enabled": route_enabled}}})
+                self.assertNotIn(("HTTPRoute", "preview-thanos-receive"), docs)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -43,4 +43,13 @@ spec:
   {{- if .Values.receive.httpRoute.extraRules }}
     {{- include "common.tplvalues.render" (dict "value" .Values.receive.httpRoute.extraRules "context" .) | nindent 4 }}
   {{- end }}
+  {{- /* Keep custom rules first when their matches tie with the built-in remote-write rule. */}}
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /api/v1/receive
+      backendRefs:
+        - name: {{ include "thanos.receive.fullname" . }}
+          port: {{ .Values.receive.service.ports.remote }}
+          weight: 1
 {{- end }}

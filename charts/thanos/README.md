@@ -35,6 +35,10 @@ The first command fetches `common` and `minio` at the versions recorded in `Char
 
 Rebuild dependencies after changing the source version.
 Render the chart with the values, release name, and namespace used by your deployment.
+
+An enabled Receive HTTPRoute exposes both the web endpoint and `/api/v1/receive` for remote write, like Receive Ingress.
+Before upgrading an existing Receive HTTPRoute, check that your Gateway permits writes only from authorized clients; the web rule's filters do not apply to the built-in write rule.
+
 To upgrade the release above with your own values file, run:
 
 ```sh

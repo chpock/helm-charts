@@ -6,6 +6,12 @@
   Use `ruler.clusterName` for `ruler_cluster`; Prometheus Operator owns `thanos_ruler_replica`.
 - Add `ruler.operator.remoteWriteToReceive` to send recording-rule samples to this release's standalone Receive without specifying its Service URL.
   The option is disabled by default. When enabled, it runs Ruler in stateless mode and adds only the required remote-write allowances to restrictive chart NetworkPolicies.
+- Route `/api/v1/receive` to the Receive Service's `remote` port whenever `receive.httpRoute.enabled` is true, matching Receive Ingress behavior.
+  On upgrade, this also adds the write path to already enabled Receive HTTPRoutes, even if the web rule only matches `/metrics`.
+  Web-rule filters and timeouts do not apply to the write rule; check your Gateway access controls before upgrading.
+  Remove an equivalent manual rule from `receive.httpRoute.extraRules`. Keep intentional overrides: a manual rule precedes the built-in rule when their matches tie.
+  Gateway API v1.4 allows up to 16 rules and 128 matches per HTTPRoute.
+  Leave room for the built-in write rule: use at most 14 `extraRules` and 127 matches across the web and custom rules.
 
 ## 18.1.0
 
