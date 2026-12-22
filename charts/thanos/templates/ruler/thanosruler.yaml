@@ -10,6 +10,15 @@
 {{- $extensions := default dict $ruler.operator.spec -}}
 {{- include "thanos.ruler.operator.validateWebTypes" $extensions.web -}}
 {{- include "thanos.ruler.operator.validateExternalLabels" $extensions.labels -}}
+{{- $generatedRemoteWrite := not (empty (include "thanos.ruler.operator.remoteWriteToReceive.enabled" .)) -}}
+{{- if $generatedRemoteWrite -}}
+  {{- if $extensions.remoteWrite -}}
+    {{- fail "ruler.operator.remoteWriteToReceive cannot be combined with nonempty ruler.operator.spec.remoteWrite" -}}
+  {{- end -}}
+  {{- $url := printf "http://%s.%s.svc.%s:%v/api/v1/receive" (include "thanos.receive.fullname" .) (include "common.names.namespace" .) .Values.clusterDomain .Values.receive.service.ports.remote -}}
+  {{- /* Copy before setting the effective list, leaving values untouched for other templates. */ -}}
+  {{- $extensions = set (omit $extensions "remoteWrite") "remoteWrite" (list (dict "name" "thanos-receive" "url" $url)) -}}
+{{- end -}}
 {{- $version := default .Chart.AppVersion $extensions.version -}}
 {{- $semver := semver $version }}
 apiVersion: monitoring.coreos.com/v1
@@ -151,7 +160,7 @@ spec:
     name: {{ include "thanos.objstoreSecretName" . | quote }}
     key: {{ ternary "objstore.yml" (include "thanos.objstoreSecretKey" .) (not (empty $managedObjstore)) | quote }}
   {{- $webTLS := (default dict $extensions.web).tlsConfig }}
-  {{- include "thanos.ruler.operator.validateSettings" (dict "context" . "webTLS" $webTLS "grpcTLS" $extensions.grpcServerTlsConfig "version" $semver) }}
+  {{- include "thanos.ruler.operator.validateSettings" (dict "context" . "webTLS" $webTLS "grpcTLS" $extensions.grpcServerTlsConfig "version" $semver "remoteWrite" $extensions.remoteWrite "generatedRemoteWrite" $generatedRemoteWrite) }}
   {{- with (include "thanos.ruler.operator.containers" (dict "context" . "webTLS" $webTLS "initContainers" $initContainers) | fromYamlArray) }}
   containers: {{- toYaml . | nindent 4 }}
   {{- end }}

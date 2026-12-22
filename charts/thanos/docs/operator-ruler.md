@@ -122,11 +122,23 @@ ruler:
   Use a URL that alert recipients can reach and trust. The internal Service name may not be reachable from their browsers.
 - Both backends require exactly one of `ruler.alertmanagers` (URLs) and `ruler.alertmanagersConfig` (configuration in a chart-managed Secret).
 - Both backends require `objstoreConfig` or `existingObjstoreSecret`. The Operator backend uses the same Secret name and key.
-- A nonempty `ruler.operator.spec.remoteWrite` list runs Ruler in stateless mode. The chart rejects this setting for Thanos versions below `0.24.0`.
+
+### Remote write to Receive in this release
+
+With the Operator-managed Ruler and `receive.enabled: true`, set `ruler.operator.remoteWriteToReceive: true` to send recording-rule samples to this release's standalone Receive.
+The chart generates one HTTP destination using the main Receive Service's actual name, namespace and `remote` port, with `clusterDomain` and the `/api/v1/receive` path.
+The main Service must not be headless. The additional headless Service does not affect this destination.
+
+Any nonempty remote write configuration runs Ruler in stateless mode and requires Thanos `0.24.0` or later.
+The generated destination is off by default. It does not change where Ruler queries data to evaluate rules.
+Do not combine it with a nonempty `ruler.operator.spec.remoteWrite` list.
+Use that explicit list instead for multiple destinations, Receive in `dual-mode`, or a main Service with `receive.service.labelSelectorsOverride`.
+Also use an explicit list if you override `receive.command` or `receive.args`, or use `receive.extraFlags` to change the remote-write listener address or configure its TLS.
 
 ### Applying configuration changes
 
-With the default `RollingUpdate` strategy, changes to `ruler.operator.spec.web`, `ruler.operator.spec.remoteWrite` or the chart-managed object storage configuration trigger a Pod rollout through checksum annotations.
+With the default `RollingUpdate` strategy, changes to `ruler.operator.spec.web`, the effective remote write configuration, or the chart-managed object storage configuration trigger a Pod rollout through checksum annotations.
+This includes changes to the generated Receive URL, for example when the Receive Service port changes.
 The Operator mounts the web configuration as a single file that does not receive Secret updates, and Thanos reads remote write configuration only at startup.
 Reloading rules does not apply these changes.
 Changes to the rendered `ruler.alertmanagersConfig` also trigger a rollout in both Ruler backends because Thanos reads the Alertmanager configuration at startup.
@@ -226,6 +238,12 @@ When the chart generates Query's automatic Ruler endpoint, it adds a separate in
 This rule selects only the chart's Query Pods in the same namespace, and it adds no HTTP access.
 It does not change the shared rule or other existing permissions.
 If you replace the generated arguments with `query.args` or disable automatic discovery, use `ruler.networkPolicy.extraIngress` if the existing rules do not allow Query to connect.
+
+When `ruler.operator.remoteWriteToReceive` is enabled, a restricted Ruler egress policy allows writes to this release's standalone Receive Pods.
+A restricted Receive ingress policy allows those writes from this release's Operator Ruler Pods.
+Both rules are limited to TCP on the named `remote-write` Pod port, not the port number published by the Service.
+The egress rule uses Receive's workload labels and does not follow a Service selector override to other backends.
+The chart does not add these rules for a manually specified `ruler.operator.spec.remoteWrite` destination.
 
 If the Ruler queries the chart's Query Frontend and that policy has `queryFrontend.networkPolicy.allowExternal: false`, use `queryFrontend.networkPolicy.extraIngress` to allow HTTP from the Ruler Pods.
 If `allowExternal` or `allowExternalEgress` is off, check your own rules for traffic from Gateway, Ingress or Prometheus Pods and to external Query, Alertmanager, object storage or remote-write destinations.

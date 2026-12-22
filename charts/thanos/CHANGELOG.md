@@ -4,6 +4,8 @@
 
 - Add `ruler.operator.spec.labels` for external labels on series and alerts from the Operator-managed Ruler.
   Use `ruler.clusterName` for `ruler_cluster`; Prometheus Operator owns `thanos_ruler_replica`.
+- Add `ruler.operator.remoteWriteToReceive` to send recording-rule samples to this release's standalone Receive without specifying its Service URL.
+  The option is disabled by default. When enabled, it runs Ruler in stateless mode and adds only the required remote-write allowances to restrictive chart NetworkPolicies.
 
 ## 18.1.0
 

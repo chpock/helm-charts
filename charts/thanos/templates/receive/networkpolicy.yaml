@@ -125,6 +125,15 @@ spec:
           {{- end }}
         {{- end }}
       {{- end }}
+    {{- if and (not .Values.receive.networkPolicy.allowExternal) (include "thanos.ruler.operator.remoteWriteToReceive.enabled" .) }}
+    # Allow this Ruler to write without giving it access to the other Receive ports.
+    - ports:
+        - port: remote-write
+          protocol: TCP
+      from:
+        - podSelector:
+            matchLabels: {{- include "thanos.ruler.selector" . | nindent 14 }}
+    {{- end }}
     {{- if .Values.receive.networkPolicy.extraIngress }}
     {{- include "common.tplvalues.render" ( dict "value"  .Values.receive.networkPolicy.extraIngress "context" $ ) | nindent 4 }}
     {{- end }}

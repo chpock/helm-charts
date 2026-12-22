@@ -177,7 +177,17 @@ spec:
             {{- end }}
             {{- end }}
             {{- if .Values.receive.extraFlags }}
-            {{- include "common.tplvalues.render" (dict "value" .Values.receive.extraFlags "context" $) | nindent 12 }}
+            {{- $extraFlags := include "common.tplvalues.render" (dict "value" .Values.receive.extraFlags "context" $) }}
+            {{- if include "thanos.ruler.operator.remoteWriteToReceive.enabled" . }}
+            {{- /* Check the same templated arguments that reach Receive, including this template's context. */}}
+            {{- $listenerFlags := list "--remote-write.address" "--remote-write.server-tls-cert" "--remote-write.server-tls-key" "--remote-write.server-tls-client-ca" }}
+            {{- range $extraFlags | fromYamlArray }}
+              {{- if and (kindIs "string" .) (has (first (splitList "=" .)) $listenerFlags) }}
+                {{- fail "ruler.operator.remoteWriteToReceive cannot be used when receive.extraFlags changes the remote-write listener address or TLS; use ruler.operator.spec.remoteWrite" }}
+              {{- end }}
+            {{- end }}
+            {{- end }}
+            {{- $extraFlags | nindent 12 }}
             {{- end }}
             {{- end }}
           env:

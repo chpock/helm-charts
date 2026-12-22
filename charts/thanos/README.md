@@ -8,7 +8,7 @@ See the [downstream changelog](CHANGELOG.md) for fixes to the Bitnami chart and 
 
 This chart can deploy Thanos Ruler through Prometheus Operator to load rules from `PrometheusRule` objects.
 The file-based Ruler remains the default.
-See the [Operator Ruler guide](docs/operator-ruler.md) for setup, external labels, and migration.
+See the [Operator Ruler guide](docs/operator-ruler.md) for setup, external labels, remote write to this release's Receive, and migration.
 
 ## Published packages
 

@@ -80,6 +80,12 @@ Return the proper Thanos compactor fullname
 {{- if and .Values.ruler.enabled (not (include "thanos.ruler.operator.enabled" .)) -}}true{{- end -}}
 {{- end -}}
 
+{{/* Only the explicit Operator integration changes the policies or supplies a destination. */}}
+{{- define "thanos.ruler.operator.remoteWriteToReceive.enabled" -}}
+{{- $enabled := (default dict .Values.ruler.operator).remoteWriteToReceive -}}
+{{- if and (include "thanos.ruler.operator.enabled" .) (kindIs "bool" $enabled) $enabled -}}true{{- end -}}
+{{- end -}}
+
 {{/* The chart owns the Alertmanager checksum only when it renders the configuration Secret. */}}
 {{- define "thanos.ruler.native.podAnnotations" -}}
 {{- $rendered := include "common.tplvalues.render" (dict "value" .value "context" .context) -}}
@@ -655,6 +661,7 @@ Compile all warnings into a single message, and call fail.
 {{- $messages := append $messages (include "thanos.validateValues.ruler.alertmanagers" .) -}}
 {{- $messages := append $messages (include "thanos.validateValues.ruler.config" .) -}}
 {{- $messages := append $messages (include "thanos.validateValues.ruler.queryDiscovery" .) -}}
+{{- $messages := append $messages (include "thanos.validateValues.ruler.remoteWriteToReceive" .) -}}
 {{- $messages := append $messages (include "thanos.validateValues.sharded.service" .) -}}
 {{- $messages := append $messages (include "thanos.validateValues.receive" .) -}}
 {{- $messages := without $messages "" -}}
@@ -731,6 +738,29 @@ thanos: ruler configuration
 thanos: ruler Query configuration
     The chart does not use automatic Query discovery with custom HTTP server configuration.
     Set ruler.queries or configure the Query client with ruler.extraFlags (for example, --query.config-file and its required file mounts).
+{{- end -}}
+{{- end -}}
+
+{{/* Check the prerequisites even if the active Ruler backend is file-based. */}}
+{{- define "thanos.validateValues.ruler.remoteWriteToReceive" -}}
+{{- if .Values.ruler.enabled -}}
+{{- $enabled := (default dict .Values.ruler.operator).remoteWriteToReceive -}}
+{{- $receive := .Values.receive -}}
+{{- if and (ne $enabled nil) (not (kindIs "bool" $enabled)) -}}
+thanos: ruler.operator.remoteWriteToReceive must be a boolean
+{{- else if $enabled -}}
+  {{- if not (include "thanos.ruler.operator.enabled" .) -}}
+thanos: ruler.operator.remoteWriteToReceive requires ruler.operator.enabled=true
+  {{- else if or (not $receive.enabled) (ne $receive.mode "standalone") -}}
+thanos: ruler.operator.remoteWriteToReceive requires receive.enabled=true and receive.mode=standalone
+  {{- else if or $receive.command $receive.args -}}
+thanos: ruler.operator.remoteWriteToReceive requires the default Receive command and arguments; clear receive.command and receive.args or use ruler.operator.spec.remoteWrite
+  {{- else if and (eq $receive.service.type "ClusterIP") (eq $receive.service.clusterIP "None") -}}
+thanos: ruler.operator.remoteWriteToReceive does not support a headless main Receive Service; use ruler.operator.spec.remoteWrite
+  {{- else if $receive.service.labelSelectorsOverride -}}
+thanos: ruler.operator.remoteWriteToReceive requires the chart-managed Receive Service selector; clear receive.service.labelSelectorsOverride or use ruler.operator.spec.remoteWrite
+  {{- end -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 
@@ -824,8 +854,9 @@ thanos: ruler Query configuration
 {{- $ruler := $values.ruler -}}
 {{- $webTLS := .webTLS -}}
 {{- $version := .version -}}
-{{- if and (default dict $ruler.operator.spec).remoteWrite (lt ($version.Compare (semver "0.24.0")) 0) -}}
-  {{- fail "ruler.operator.spec.remoteWrite requires Thanos >= 0.24.0" -}}
+{{- if and .remoteWrite (lt ($version.Compare (semver "0.24.0")) 0) -}}
+  {{- $field := ternary "ruler.operator.remoteWriteToReceive" "ruler.operator.spec.remoteWrite" .generatedRemoteWrite -}}
+  {{- fail (printf "%s requires Thanos >= 0.24.0" $field) -}}
 {{- end -}}
 {{- if and (not $ruler.automountServiceAccountToken) (or (not $ruler.serviceAccount.create) $ruler.serviceAccount.automountServiceAccountToken) -}}
   {{- fail "ruler.automountServiceAccountToken=false cannot be enforced on Operator Pods; disable token automount on the chart-managed ruler.serviceAccount instead" -}}

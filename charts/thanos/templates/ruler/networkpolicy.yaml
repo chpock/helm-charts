@@ -77,6 +77,17 @@ spec:
               app.kubernetes.io/component: query-frontend
 
     {{- end }}
+    {{- if include "thanos.ruler.operator.remoteWriteToReceive.enabled" . }}
+    {{- $receivePodLabels := include "common.tplvalues.merge" (dict "values" (list .Values.receive.podLabels .Values.commonLabels) "context" .) }}
+    # Use the Receive Pod port even if the Service publishes a different port number.
+    - ports:
+        - port: remote-write
+          protocol: TCP
+      to:
+        - podSelector:
+            matchLabels: {{- include "common.labels.matchLabels" (dict "customLabels" $receivePodLabels "context" $) | nindent 14 }}
+              app.kubernetes.io/component: receive
+    {{- end }}
     {{- if .Values.ruler.networkPolicy.extraEgress }}
     {{- include "common.tplvalues.render" ( dict "value" .Values.ruler.networkPolicy.extraEgress "context" $ ) | nindent 4 }}
     {{- end }}

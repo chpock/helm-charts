@@ -328,6 +328,144 @@ class RulerRenderContracts(unittest.TestCase):
             settings = {"version": version, "remoteWrite": destinations}
             self.assertEqual(render({"ruler": operator(settings)})[RULER]["spec"]["remoteWrite"], destinations)
 
+    def test_operator_remote_write_to_receive_uses_the_rendered_service(self):
+        checksum = "checksum/ruler-remote-write"
+        for overrides, ports, explicit in (({}, (19291, 19291), None),
+                                            ({"fullnameOverride": "metrics", "namespaceOverride": "observability",
+                                              "clusterDomain": "cluster.test"}, (12008, 13008), [])):
+            with self.subTest(overrides=overrides):
+                hashes = set()
+                for service_port in (ports[0], ports[0] + 1):
+                    ruler = operator({"remoteWrite": explicit})
+                    ruler["operator"]["remoteWriteToReceive"] = True
+                    receive = {"enabled": True, "containerPorts": {"remote": ports[1]},
+                               "service": {"additionalHeadless": True, "ports": {"remote": service_port}}}
+                    result = helm({"ruler": ruler, "receive": receive, **overrides})
+                    docs = parse(result)
+                    base = overrides.get("fullnameOverride", "preview-thanos")
+                    service = docs["Service", f"{base}-receive"]
+                    headless = docs["Service", f"{base}-receive-headless"]
+                    port = next(p for p in service["spec"]["ports"] if p["name"] == "remote")
+                    self.assertEqual(port["port"], service_port)
+                    self.assertNotIn("remote", {p["name"] for p in headless["spec"]["ports"]})
+                    url = (f"http://{service['metadata']['name']}.{service['metadata']['namespace']}.svc."
+                           f"{overrides.get('clusterDomain', 'cluster.local')}:{port['port']}/api/v1/receive")
+                    spec = unique_yaml(result, "ThanosRuler", f"{base}-ruler", ".spec")
+                    self.assertIn("remoteWrite", spec)
+                    self.assertEqual(spec["remoteWrite"], [{"name": "thanos-receive", "url": url}])
+                    hashes.add(spec["podMetadata"]["annotations"][checksum])
+                self.assertEqual(len(hashes), 2, "changing the Service port must roll the Ruler Pods")
+
+    def test_operator_remote_write_to_receive_rejects_incompatible_settings(self):
+        target = [{"url": "https://write.example.org/api/v1/receive"}]
+        for receive, operator_settings, spec, message in (
+            ({"enabled": False}, {}, {}, "receive.enabled"),
+            ({"mode": "dual-mode"}, {}, {}, "standalone"),
+            ({"args": ["receive"]}, {}, {}, "receive.args"),
+            ({"command": ["not-thanos"]}, {}, {}, "receive.command"),
+            ({"service": {"clusterIP": "None"}}, {}, {}, "headless"),
+            ({"service": {"labelSelectorsOverride": {"app.kubernetes.io/name": "unrelated"}}}, {}, {},
+             "receive.service.labelSelectorsOverride"),
+            ({}, {"enabled": False}, {}, "ruler.operator.enabled"),
+            ({}, {"remoteWriteToReceive": "false"}, {}, "boolean"),
+            ({}, {}, {"remoteWrite": target}, "ruler.operator.spec.remoteWrite"),
+            ({}, {}, {"version": "0.23.0"}, "requires Thanos >= 0.24.0"),
+        ):
+            with self.subTest(receive=receive, operator=operator_settings, spec=spec):
+                ruler = operator(spec, existingConfigmap="rules", networkPolicy={"enabled": False})
+                if operator_settings.get("enabled", True):
+                    del ruler["existingConfigmap"]
+                ruler["operator"].update({"remoteWriteToReceive": True, **operator_settings})
+                result = helm({"ruler": ruler, "receive": {"enabled": True, **receive}})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("ruler.operator.remoteWriteToReceive", result.stderr)
+                self.assertIn(message, result.stderr)
+
+    def test_operator_remote_write_to_receive_checks_effective_listener_flags(self):
+        target = [{"url": "https://write.example.org/api/v1/receive"}]
+        harmless = "--receive.default-tenant-id=metrics"
+        for flags in (["--remote-write.address=127.0.0.1:13008"],
+                      ["--remote-write.server-tls-cert=/certs/cert", "--remote-write.server-tls-key=/certs/key"],
+                      ['{{ if hasSuffix "/receive/statefulset.yaml" .Template.Name }}'
+                       '{{ "--remote-write.address=127.0.0.1:13008" }}{{ else }}' + harmless + '{{ end }}']):
+            with self.subTest(flags=flags):
+                ruler = operator()
+                ruler["operator"]["remoteWriteToReceive"] = True
+                values = {"ruler": ruler, "receive": {"enabled": True, "extraFlags": flags}}
+                result = helm(values)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("ruler.operator.remoteWriteToReceive", result.stderr)
+                self.assertIn("receive.extraFlags", result.stderr)
+                ruler["operator"].update(remoteWriteToReceive=False, spec={"remoteWrite": target})
+                self.assertEqual(render(values)[RULER]["spec"]["remoteWrite"], target)
+
+        ruler = operator()
+        ruler["operator"]["remoteWriteToReceive"] = True
+        values = {"ruler": ruler, "receive": {"enabled": True, "extraFlags": [harmless]}}
+        workload = render(values)["StatefulSet", "preview-thanos-receive"]
+        self.assertIn(harmless, workload["spec"]["template"]["spec"]["containers"][0]["args"])
+
+    def test_operator_remote_write_to_receive_only_allows_the_named_pod_port(self):
+        port = {"port": "remote-write", "protocol": "TCP"}
+        receive_name = "preview-thanos-receive"
+        target = [{"url": "https://write.example.org/api/v1/receive"}]
+        for egress, ingress in (("restricted", "restricted"), ("open", "open"),
+                                ("disabled", "restricted"), ("restricted", "disabled")):
+            with self.subTest(egress=egress, ingress=ingress):
+                def rendered(opt_in):
+                    ruler = operator({"remoteWrite": None if opt_in else target}, networkPolicy={
+                        "enabled": egress != "disabled", "allowExternalEgress": egress == "open",
+                    })
+                    ruler["operator"]["remoteWriteToReceive"] = opt_in
+                    receive = {"enabled": True, "podLabels": {"app.kubernetes.io/name": "custom-receive",
+                                                                "app.kubernetes.io/instance": "custom-release"},
+                               "containerPorts": {"remote": 13008}, "service": {"ports": {"remote": 12008}},
+                               "networkPolicy": {"enabled": ingress != "disabled",
+                                                 "allowExternal": ingress == "open"}}
+                    return render({"ruler": ruler, "receive": receive, "namespaceOverride": "observability"})
+
+                baseline, actual = rendered(False), rendered(True)
+                workload = actual["StatefulSet", receive_name]
+                receiver = workload["spec"]["selector"]["matchLabels"]
+                ruler_pods = {"app.kubernetes.io/name": "thanos-ruler",
+                              "thanos-ruler": actual[RULER]["metadata"]["name"]}
+                self.assertEqual(baseline[RULER]["spec"]["remoteWrite"], target)
+                for name, state, direction, peer, selector in (
+                    (NAME, egress, "egress", "to", receiver),
+                    (receive_name, ingress, "ingress", "from", ruler_pods),
+                ):
+                    with self.subTest(policy=name):
+                        key = "NetworkPolicy", name
+                        if state == "disabled":
+                            self.assertNotIn(key, actual)
+                            continue
+                        policy = actual[key]
+                        self.assertEqual(policy["metadata"]["namespace"], workload["metadata"]["namespace"])
+                        if state == "restricted":
+                            rule = {"ports": [port], peer: [{"podSelector": {"matchLabels": selector}}]}
+                            self.assertIn(rule, policy["spec"][direction])
+                            policy["spec"][direction].remove(rule)
+                        self.assertEqual(policy, baseline[key])
+
+    def test_operator_remote_write_to_receive_keeps_inactive_modes_unchanged(self):
+        receive = {"enabled": True, "networkPolicy": {"allowExternal": False}}
+        for spec in (None, {"remoteWrite": []}):
+            ruler = operator(spec, networkPolicy={"allowExternalEgress": False})
+            baseline = helm({"ruler": ruler, "receive": receive})
+            ruler["operator"]["remoteWriteToReceive"] = False
+            explicit_false = helm({"ruler": ruler, "receive": receive})
+            self.assertEqual(baseline.returncode, 0, baseline.stderr)
+            self.assertEqual(explicit_false.returncode, 0, explicit_false.stderr)
+            self.assertEqual(explicit_false.stdout, baseline.stdout)
+            spec_actual = parse(explicit_false)[RULER]["spec"]
+            if spec is None:
+                self.assertNotIn("remoteWrite", spec_actual)
+            else:
+                self.assertEqual(spec_actual["remoteWrite"], [])
+        disabled = helm({"ruler": {"operator": {"remoteWriteToReceive": True}}})
+        self.assertEqual(disabled.returncode, 0, disabled.stderr)
+        self.assertNotIn(RULER, parse(disabled))
+
     def test_operator_owns_pod_version_but_not_other_labels_or_annotations(self):
         version = "app.kubernetes.io/version"
         for common in (False, True):
