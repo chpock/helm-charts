@@ -14,6 +14,9 @@
   Leave room for the built-in write rule: use at most 14 `extraRules` and 127 matches across the web and custom rules.
 - Run the Operator-managed Ruler without object storage when remote write is configured, whether destinations are explicit or generated for Receive.
   Upgrading an existing stateless Ruler removes its object-storage configuration from the Pods; the local WAL volume and other components' storage settings are unchanged.
+- Remove the unused object-storage Secret reference from the dual-mode Receive Distributor. Changes to the shared object-store configuration no longer roll the Distributor Pods.
+  If a custom Distributor command or argument needs `OBJSTORE_CONFIG`, define it explicitly in `receiveDistributor.extraEnvVars` before upgrading.
+  For startup-only settings, restart the custom Distributor Pods when their configuration changes. The ingesting Receive StatefulSet is unchanged.
 
 ## 18.1.0
 

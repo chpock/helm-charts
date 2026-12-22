@@ -2188,5 +2188,96 @@ class ReceiveHTTPRouteRenderContracts(unittest.TestCase):
                 self.assertNotIn(("HTTPRoute", "preview-thanos-receive"), docs)
 
 
+class ReceiveDistributorRenderContracts(unittest.TestCase):
+    distributor = ("Deployment", "preview-thanos-receive-distributor")
+    ingestor = ("StatefulSet", "preview-thanos-receive")
+    objstore_checksum = "checksum/objstore-configuration"
+
+    @staticmethod
+    def main_container(pod):
+        return next(container for container in pod["spec"]["containers"] if container["name"] == "receive")
+
+    def test_router_does_not_receive_the_shared_object_store(self):
+        managed_secret = "preview-thanos-objstore-secret"
+        for storage, reference in (
+            ({}, None),
+            ({"objstoreConfig": "type: S3\nconfig:\n  bucket: data\n"}, {"name": managed_secret, "key": "objstore.yml"}),
+            ({"existingObjstoreSecret": "external", "existingObjstoreSecretItems": [{"key": "bucket", "path": "objstore.yml"}]},
+             {"name": "external", "key": "bucket"}),
+        ):
+            with self.subTest(storage=storage):
+                docs = render({
+                    "existingObjstoreSecret": "", **storage,
+                    "receive": {"enabled": True, "mode": "dual-mode", "existingConfigmap": "hashring"},
+                })
+                router = docs[self.distributor]["spec"]["template"]
+                container = self.main_container(router)
+                self.assertEqual([env["name"] for env in container["env"]], ["NAME", "NAMESPACE"])
+                self.assertFalse(any(a.startswith("--objstore.config") for a in container["args"]))
+                self.assertNotIn(self.objstore_checksum, router["metadata"].get("annotations", {}))
+                self.assertFalse(any("secret" in volume for volume in router["spec"].get("volumes", [])))
+                self.assertEqual(("Secret", managed_secret) in docs, "objstoreConfig" in storage)
+
+                ingestor = self.main_container(docs[self.ingestor]["spec"]["template"])
+                bindings = [env["valueFrom"]["secretKeyRef"] for env in ingestor["env"] if env["name"] == "OBJSTORE_CONFIG"]
+                self.assertEqual(bindings, [reference] if reference else [])
+                self.assertEqual("--objstore.config=$(OBJSTORE_CONFIG)" in ingestor["args"], reference is not None)
+
+    def test_router_rollout_tracks_hashring_not_shared_object_storage(self):
+        def rendered(bucket, replicas=1):
+            return render({
+                "existingObjstoreSecret": "", "objstoreConfig": f"type: S3\nconfig:\n  bucket: {bucket}\n",
+                "receive": {"enabled": True, "mode": "dual-mode", "replicaCount": replicas,
+                            "service": {"additionalHeadless": True}},
+            })
+
+        before, changed_bucket, changed_ring = rendered("first"), rendered("second"), rendered("first", 2)
+        self.assertEqual(before[self.distributor]["spec"]["template"], changed_bucket[self.distributor]["spec"]["template"])
+        before_ingestor, after_ingestor = (docs[self.ingestor]["spec"]["template"]["metadata"]["annotations"]
+                                          for docs in (before, changed_bucket))
+        self.assertNotEqual(before_ingestor[self.objstore_checksum], after_ingestor[self.objstore_checksum])
+        ring = ("ConfigMap", self.ingestor[1])
+        self.assertEqual(before[ring], changed_bucket[ring])
+        self.assertNotEqual(before[ring]["data"]["hashrings.json"], changed_ring[ring]["data"]["hashrings.json"])
+        annotations = [docs[self.distributor]["spec"]["template"]["metadata"]["annotations"]
+                       for docs in (before, changed_ring)]
+        self.assertNotEqual(annotations[0]["checksum/receive-configuration"], annotations[1]["checksum/receive-configuration"])
+
+    def test_router_keeps_explicit_secret_bindings_with_custom_arguments(self):
+        binding = {"name": "OBJSTORE_CONFIG", "valueFrom": {"secretKeyRef": {
+            "name": "custom-bucket", "key": "custom.yml", "optional": False,
+        }}}
+        flag = "--objstore.config=$(OBJSTORE_CONFIG)"
+        for settings in ({"extraFlags": [flag]}, {"args": ["receive", flag]}):
+            with self.subTest(settings=settings):
+                docs = render({
+                    "existingObjstoreSecret": "shared-bucket", "commonAnnotations": {"team": "metrics"},
+                    "receive": {"enabled": True, "mode": "dual-mode", "existingConfigmap": "hashring"},
+                    "receiveDistributor": {**settings, "extraEnvVars": [binding], "extraEnvVarsSecret": "custom-env",
+                                           "extraEnvVarsCM": "env-config", "podAnnotations": {"restart": "operator"}},
+                })
+                pod = docs[self.distributor]["spec"]["template"]
+                container = self.main_container(pod)
+                self.assertEqual([env for env in container["env"] if env["name"] == binding["name"]], [binding])
+                self.assertEqual(container["envFrom"], [{"configMapRef": {"name": "env-config"}},
+                                                        {"secretRef": {"name": "custom-env"}}])
+                if "args" in settings:
+                    self.assertEqual(container["args"], settings["args"])
+                else:
+                    self.assertEqual(container["args"].count(flag), 1)
+                    self.assertIn("--receive.hashrings-file=/var/lib/thanos-receive/hashrings.json", container["args"])
+                self.assertEqual(pod["metadata"]["annotations"], {"team": "metrics", "restart": "operator"})
+
+    def test_router_keeps_each_annotation_source_with_an_external_hashring(self):
+        annotation = {"team": "metrics"}
+        for source in ({"commonAnnotations": annotation}, {"receiveDistributor": {"podAnnotations": annotation}}):
+            with self.subTest(source=source):
+                docs = render({
+                    "existingObjstoreSecret": "", **source,
+                    "receive": {"enabled": True, "mode": "dual-mode", "existingConfigmap": "hashring"},
+                })
+                self.assertEqual(docs[self.distributor]["spec"]["template"]["metadata"]["annotations"], annotation)
+
+
 if __name__ == "__main__":
     unittest.main()

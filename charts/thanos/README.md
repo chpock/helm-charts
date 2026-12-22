@@ -40,6 +40,11 @@ Render the chart with the values, release name, and namespace used by your deplo
 An enabled Receive HTTPRoute exposes both the web endpoint and `/api/v1/receive` for remote write, like Receive Ingress.
 Before upgrading an existing Receive HTTPRoute, check that your Gateway permits writes only from authorized clients; the web rule's filters do not apply to the built-in write rule.
 
+The default dual-mode Receive Distributor does not use object storage. The chart no longer injects `OBJSTORE_CONFIG` into it.
+If a custom Distributor command or argument needs `OBJSTORE_CONFIG`, define it in `receiveDistributor.extraEnvVars` before upgrading.
+If that custom process reads the configuration only at startup, restart its Pods when the configuration changes.
+Keep any object storage used by the ingesting Receive Pods configured as before.
+
 To upgrade the release above with your own values file, run:
 
 ```sh

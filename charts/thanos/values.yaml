@@ -5235,6 +5235,7 @@ receiveDistributor:
   ##
   replicationFactor: 1
   ## @param receiveDistributor.extraEnvVars Extra environment variables for Thanos Receive Distributor container
+  ## The chart does not inject OBJSTORE_CONFIG into the Distributor. If a custom command or argument uses it, declare the variable here.
   ## e.g:
   ## extraEnvVars:
   ##   - name: FOO
