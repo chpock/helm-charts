@@ -22,6 +22,9 @@ Use Helm 3.8 or later for the default installation or file-based Ruler. For Oper
 
 Components that use persistent volumes need suitable storage. The cluster also needs access to the container images of the components you enable. Docker Hub returned HTTP 404 for an anonymous request for the default image manifest, `docker.io/bitnami/thanos:0.39.2-debian-12-r2`. Building the chart does not pull that image. Before deploying, verify access from your cluster and configure an accessible, compatible image under `image` in your values file if necessary.
 
+If an enabled component needs object storage, set `objstoreConfig` to a YAML map or pass `--set-file objstoreConfig=objstore.yml` to Helm.
+To use an existing Secret instead, set `existingObjstoreSecret`.
+
 From the root of this repository:
 
 ```sh

@@ -68,6 +68,25 @@ def render(values, *args):
     return parse(helm(values, *args))
 
 
+class ObjstoreRenderContracts(unittest.TestCase):
+    def test_mapping_and_set_file_render_the_objstore_secret_without_warnings(self):
+        config = {"type": "S3", "config": {"bucket": "data"}}
+        values = {"existingObjstoreSecret": ""}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "objstore.yaml"
+            path.write_text("type: S3\nconfig:\n  bucket: data\n")
+            for source, overrides, args in (
+                ("mapping", {"objstoreConfig": config}, ()),
+                ("file", {}, ("--set-file", f"objstoreConfig={path}")),
+            ):
+                with self.subTest(source=source):
+                    result = helm({**values, **overrides}, *args)
+                    secret = parse(result)["Secret", "preview-thanos-objstore-secret"]
+                    payload = base64.b64decode(secret["data"]["objstore.yml"], validate=True)
+                    self.assertEqual(json.loads(subprocess.check_output(["yq", "-o=json", ".", "-"], input=payload)), config)
+                    self.assertNotIn("objstoreConfig", result.stderr)
+
+
 class RulerRenderContracts(unittest.TestCase):
     def test_backend_matrix(self):
         for backend in (False, True):

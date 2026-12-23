@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Default `objstoreConfig` to `null` to avoid Helm's `Not a table` warning when the supplied configuration is a YAML map.
+  File input via `--set-file` and the rendered object storage configuration are unchanged.
+
 ## 18.2.0
 
 This chart release keeps Thanos at `0.39.2`.

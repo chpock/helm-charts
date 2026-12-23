@@ -83,10 +83,11 @@ image:
   ##   - myRegistryKeySecretName
   ##
   pullSecrets: []
-## @param objstoreConfig The [objstore configuration](https://thanos.io/tip/thanos/storage.md/)
-## Specify content for objstore.yml
+## @param objstoreConfig The [object storage configuration](https://thanos.io/tip/thanos/storage.md/) as a YAML map or string
+## Use `--set-file objstoreConfig=objstore.yml` to load a file as a string.
+## A null default leaves this unset without a Helm type-mismatch warning for maps.
 ##
-objstoreConfig: ""
+objstoreConfig: null
 ## @param indexCacheConfig The [index cache configuration](https://thanos.io/tip/components/store.md/)
 ## Specify content for index-cache.yml
 ##
