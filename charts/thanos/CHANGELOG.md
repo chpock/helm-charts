@@ -2,8 +2,11 @@
 
 ## Unreleased
 
+## 18.2.1
+
 - Default `objstoreConfig` to `null` to avoid Helm's `Not a table` warning when the supplied configuration is a YAML map.
   File input via `--set-file` and the rendered object storage configuration are unchanged.
+  Upgrades with `--reuse-values` may still show the warning when Helm reads the previous chart's values.
 
 ## 18.2.0
 
